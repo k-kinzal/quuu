@@ -1826,6 +1826,7 @@ export const wire: Record<string, { method: string; input: WireShape; output: Wi
                   "agy",
                   "opencode",
                   "pi",
+                  "dsh",
                   "stdout"
                 ]
               }
@@ -9236,6 +9237,7 @@ export const wire: Record<string, { method: string; input: WireShape; output: Wi
               "agy",
               "opencode",
               "pi",
+              "dsh",
               "stdout"
             ]
           }
@@ -9355,6 +9357,7 @@ export const wire: Record<string, { method: string; input: WireShape; output: Wi
             "agy",
             "opencode",
             "pi",
+            "dsh",
             "stdout"
           ]
         },
@@ -9469,6 +9472,7 @@ export const wire: Record<string, { method: string; input: WireShape; output: Wi
             "agy",
             "opencode",
             "pi",
+            "dsh",
             "stdout"
           ]
         }
@@ -9573,6 +9577,7 @@ export const wire: Record<string, { method: string; input: WireShape; output: Wi
                 "agy",
                 "opencode",
                 "pi",
+                "dsh",
                 "stdout"
               ]
             },
@@ -9678,6 +9683,7 @@ export const wire: Record<string, { method: string; input: WireShape; output: Wi
             "agy",
             "opencode",
             "pi",
+            "dsh",
             "stdout"
           ]
         }
@@ -9795,6 +9801,7 @@ export const wire: Record<string, { method: string; input: WireShape; output: Wi
             "agy",
             "opencode",
             "pi",
+            "dsh",
             "stdout"
           ]
         }

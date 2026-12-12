@@ -9,6 +9,7 @@ import { discoverSessions, startedByProgram } from '../src/main/import/adapters.
 import { SessionImporter, isRunning } from '../src/main/import/importer.js'
 import { probeLiveSessions, resetLivenessMemo } from '../src/main/import/liveness.js'
 import { AgySessionParser } from '../src/main/agent-adapters/agy/parser.js'
+import { classifyAgyResult, classifyDetachedAgyResult } from '../src/main/agent-adapters/agy/result.js'
 import { SessionIndex, sessionKey } from '../src/main/session/index.js'
 import { expectedLogPath, lastWrittenMs, resolveLogPath } from '../src/main/session/logAdapters.js'
 import { OpencodeSessionParser } from '../src/main/agent-adapters/opencode/parser.js'
@@ -92,6 +93,7 @@ function writeAgy(
         type: 'PLANNER_RESPONSE',
         status: 'DONE',
         created_at: at,
+        model: 'gemini-4-neon-high',
         thinking: '考えている',
         // Every argument value arrives as a JSON-encoded string
         tool_calls: [{ name: 'run_command', args: { CommandLine: '"ls -la"', Cwd: `"${work}"` } }]
@@ -255,6 +257,37 @@ describe('session log parsing', () => {
     expect(parser.messages[0].blocks).toEqual([{ kind: 'text', text: '書いています' }])
     // The row that changed is where the re-paste starts
     expect(second.changedFromIndex).toBe(0)
+  })
+
+  it('Antigravity: preserves the model recorded on planner responses and unwraps stream-json result errors', () => {
+    const path = writeAgy('11111111-3333-3333-3333-333333333333', 'モデル確認')
+    const parser = new AgySessionParser()
+    parser.pushLines(readLines(path))
+    expect(parser.messages.find((m) => m.role === 'assistant')?.model).toBe('gemini-4-neon-high')
+
+    const failedOutput = line({
+      event: 'result',
+      result: {
+        conversation_id: '',
+        status: 'ERROR',
+        response: '',
+        error: 'invalid model selection: unknown model\nAvailable models:\n  Gemini 4 Neon (High)',
+        finished_reason: 'error'
+      }
+    })
+    expect(
+      classifyAgyResult({
+        exitCode: 1,
+        signal: null,
+        output: failedOutput,
+        limitPatterns: [],
+        timedOut: false,
+        canceled: false
+      })
+    ).toEqual({ kind: 'nonzero-exit', message: 'invalid model selection: unknown model' })
+    expect(
+      classifyDetachedAgyResult({ output: failedOutput, limitPatterns: [] })
+    ).toEqual({ kind: 'nonzero-exit', message: 'invalid model selection: unknown model' })
   })
 
   it('opencode: builds the conversation out of the shared store', () => {

@@ -164,6 +164,7 @@ export function isolateSessionDirs(root: string): {
   agy: string
   opencodeDb: string
   pi: string
+  dsh: string
 } {
   const dirs = {
     claude: join(root, 'claude'),
@@ -176,6 +177,7 @@ export function isolateSessionDirs(root: string): {
     copilot: join(root, 'copilot'),
     agy: join(root, 'agy'),
     pi: join(root, 'pi'),
+    dsh: join(root, 'dsh'),
     // opencode keeps every session in one store, so what is redirected is a file, not a directory
     opencodeDb: join(root, 'opencode', 'opencode.db')
   }
@@ -190,6 +192,7 @@ export function isolateSessionDirs(root: string): {
   process.env.QUUU_AGY_DIR = dirs.agy
   process.env.QUUU_OPENCODE_DB = dirs.opencodeDb
   process.env.QUUU_PI_SESSIONS_DIR = dirs.pi
+  process.env.QUUU_DSH_SESSIONS_DIR = dirs.dsh
   // Tests work under the system temp directory, which import otherwise never makes a project of
   process.env.QUUU_SCRATCH_DIRS = join(root, 'scratch')
   return dirs
@@ -208,5 +211,6 @@ export function releaseSessionDirs(): void {
   delete process.env.QUUU_AGY_DIR
   delete process.env.QUUU_OPENCODE_DB
   delete process.env.QUUU_PI_SESSIONS_DIR
+  delete process.env.QUUU_DSH_SESSIONS_DIR
   delete process.env.QUUU_SCRATCH_DIRS
 }

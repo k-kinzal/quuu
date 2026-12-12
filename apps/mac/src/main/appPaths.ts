@@ -81,6 +81,20 @@ export function piSessionsDir(): string {
     join(process.env.PI_CODING_AGENT_DIR || join(homedir(), '.pi', 'agent'), 'sessions')
 }
 
+/** DeepSeek Harness (`dsh`) session root; `DSH_HOME` applies when inherited by Quuu. */
+export function dshSessionsDir(): string {
+  if (process.env.QUUU_DSH_SESSIONS_DIR) return process.env.QUUU_DSH_SESSIONS_DIR
+  const rawHome = process.env.DSH_HOME?.trim()
+  const base = rawHome
+    ? rawHome === '~'
+      ? homedir()
+      : rawHome.startsWith('~/') || rawHome.startsWith('~\\')
+        ? join(homedir(), rawHome.slice(2))
+        : rawHome
+    : join(homedir(), '.dsh')
+  return join(base, 'sessions')
+}
+
 /** Root where the GitHub Copilot CLI keeps sessions. */
 export function copilotSessionsDir(): string {
   return process.env.QUUU_COPILOT_SESSIONS_DIR ?? join(homedir(), '.copilot', 'session-state')

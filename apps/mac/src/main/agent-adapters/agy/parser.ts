@@ -37,6 +37,7 @@ interface RawStep {
   type?: string
   status?: string
   created_at?: string
+  model?: unknown
   content?: unknown
   thinking?: unknown
   tool_calls?: RawToolCall[]
@@ -155,7 +156,7 @@ export class AgySessionParser {
     const built: SessionMessage = {
       id: `agy_${stepIndex ?? this.counter}`,
       isSidechain: false,
-      model: null,
+      model: typeof step.model === 'string' && step.model.length > 0 ? step.model : null,
       role: message.role,
       timestamp: typeof step.created_at === 'string' ? step.created_at : null,
       blocks: message.blocks
@@ -167,6 +168,7 @@ export class AgySessionParser {
     if (at !== undefined && existing) {
       // Rewrite in place. Fetching it through the buffer is what marks the row as changed
       existing.role = built.role
+      existing.model = built.model
       existing.timestamp = built.timestamp
       existing.blocks = built.blocks
       mark(at)

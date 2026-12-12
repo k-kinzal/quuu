@@ -89,7 +89,8 @@ for (const [i, def] of (
     { name: 'GitHub Copilot', command: 'copilot', logAdapter: 'copilot' as const },
     { name: 'Antigravity', command: 'agy', logAdapter: 'agy' as const },
     { name: 'opencode', command: 'opencode', logAdapter: 'opencode' as const },
-    { name: 'Pi', command: 'pi', logAdapter: 'pi' as const }
+    { name: 'Pi', command: 'pi', logAdapter: 'pi' as const },
+    { name: 'DSH', command: 'dsh', logAdapter: 'dsh' as const }
   ]
 ).entries()) {
   repo.insertAgent(db, {

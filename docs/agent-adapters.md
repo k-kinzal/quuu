@@ -127,6 +127,12 @@ No real provider credentials or production tasks are used for this verification.
 References: [CLI integration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/cli-integration.md),
 [session format](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/session-format.md).
 
+## DSH (DeepSeek Harness)
+
+DSH runs non-interactively via `dsh --profile headless --json --permission-mode danger-full-access -- {{prompt}}` and resumes existing sessions with `--session-id {{sessionId}}`. Because `--session-id` refuses unknown IDs, initial runs omit it and Quuu captures the generated session ID from the opening `{"type":"session","sessionId":"..."}` stdout line (with session-directory fallback).
+
+Persisted sessions live at `~/.dsh/sessions/--<projectKey>--/<encodedSessionId>/session.v4.jsonl.zstd` as concatenated Zstandard frames (with `DSH_HOME` respected). The adapter decodes complete frames synchronously through `node:zlib` as a whole-store parser so live mid-turn writes never corrupt or blank the view, keeps only human `user/message` entries (`source.kind === "user"`), folds `tool/result` into `tool/call`, and skips subagent sessions (`origin === "subagent"`) during external import. Because a DSH profile can route to LocalAI or external providers, limits are scoped as `unstated`.
+
 ## Durable identity and compatibility
 
 Schema v27 records `log_adapter` and `limit_patterns` on each Run. Editing the

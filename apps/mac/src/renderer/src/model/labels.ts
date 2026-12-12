@@ -50,6 +50,7 @@ export const LOG_ADAPTER_LABEL: Record<LogAdapter, string> = {
   agy: t('logAdapter.agy'),
   opencode: t('logAdapter.opencode'),
   pi: t('logAdapter.pi'),
+  dsh: t('logAdapter.dsh'),
   stdout: t('logAdapter.stdout')
 }
 

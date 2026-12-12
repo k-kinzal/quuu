@@ -9,6 +9,7 @@ export type LogAdapter =
   | 'agy'
   | 'opencode'
   | 'pi'
+  | 'dsh'
   | 'stdout'
 
 export const IMPORTABLE_ADAPTERS: LogAdapter[] = [
@@ -19,7 +20,8 @@ export const IMPORTABLE_ADAPTERS: LogAdapter[] = [
   'copilot',
   'agy',
   'opencode',
-  'pi'
+  'pi',
+  'dsh'
 ]
 
 export function adapterOfExternalKey(externalKey: string | null): LogAdapter | null {

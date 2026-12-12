@@ -21,7 +21,8 @@ const CLI_BRAND_NAME: Record<Exclude<LogAdapter, 'stdout'>, string> = {
   copilot: 'GitHub Copilot',
   agy: 'Antigravity',
   opencode: 'opencode',
-  pi: 'Pi'
+  pi: 'Pi',
+  dsh: 'DSH'
 }
 
 export function externalAgentName(adapter: LogAdapter): string {

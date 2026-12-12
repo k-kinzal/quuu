@@ -6,6 +6,7 @@ import { agyCli } from './agent-clis/agy.js'
 import { opencodeCli } from './agent-clis/opencode.js'
 import { copilotCli } from './agent-clis/copilot.js'
 import { piCli } from './agent-clis/pi.js'
+import { dshCli } from './agent-clis/dsh.js'
 import type { LogAdapter } from './agents/cliAdapter.js'
 import { DEFAULT_LIMIT_PATTERNS } from './agents/defaults.js'
 import type { AgentInput } from './agents/types.js'
@@ -121,6 +122,15 @@ const OPTIONAL_AGENTS: Array<
       resumeArgsTemplate: piCli.resumeArgsTemplate,
       concurrency: 1,
       logAdapter: 'pi'
+    },
+    {
+      name: 'DSH',
+      descriptionKey: 'seed.dsh',
+      command: 'dsh',
+      argsTemplate: dshCli.argsTemplate,
+      resumeArgsTemplate: dshCli.resumeArgsTemplate,
+      concurrency: 1,
+      logAdapter: 'dsh'
     },
     {
       name: 'GitHub Copilot',
