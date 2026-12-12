@@ -29,7 +29,8 @@ function readGrokSession(historyPath: string): ExternalSession | null {
     title: summary?.title ?? readGrokTitle(historyPath),
     logPath: historyPath,
     startedAt: summary?.createdAt ?? stat.birthtime.toISOString(),
-    updatedAt: summary?.updatedAt ?? stat.mtime.toISOString(),
+    // The summary can lag behind tool calls. The periodic check follows this same log.
+    updatedAt: stat.mtime.toISOString(),
     command: 'grok',
     // No origin marker is written (observed). Treat as typed by a human.
     entrypoint: null
@@ -40,7 +41,6 @@ interface GrokSummary {
   cwd: string | null
   title: string | null
   createdAt: string | null
-  updatedAt: string | null
 }
 
 function readGrokSummary(dir: string): GrokSummary | null {
@@ -54,15 +54,13 @@ function readGrokSummary(dir: string): GrokSummary | null {
     const json = JSON.parse(text) as {
       info?: { cwd?: unknown }
       created_at?: unknown
-      updated_at?: unknown
       generated_title?: unknown
     }
     const title = json.generated_title
     return {
       cwd: typeof json.info?.cwd === 'string' ? json.info.cwd : null,
       title: typeof title === 'string' && title.length > 0 ? title : null,
-      createdAt: typeof json.created_at === 'string' ? json.created_at : null,
-      updatedAt: typeof json.updated_at === 'string' ? json.updated_at : null
+      createdAt: typeof json.created_at === 'string' ? json.created_at : null
     }
   } catch {
     return null

@@ -18,6 +18,7 @@ import { Runner } from './execution/runner.js'
 import { Scheduler } from './execution/scheduler.js'
 import { t } from './i18n/index.js'
 import { SessionImporter } from './import/importer.js'
+import { SessionLogChanges } from './import/changes.js'
 import { MobileSync } from './mobile-sync/mobileSync.js'
 import { primeProcessPath } from './platform/shellEnv.js'
 import { ProjectOperations } from './projects/operations.js'
@@ -55,10 +56,8 @@ export interface AppControls {
 const IMPORT_SYNC_MS = 60_000
 
 /**
- * Interval for re-checking only the "running" imported sessions.
- *
- * It just stats the few running ones, so it runs on a shorter cycle than the
- * full sync. This decides how long a finished session lingers on screen as running.
+ * Check running sessions and discover recent writes in providers with file changes.
+ * Keep the full history scan off this short cycle.
  */
 const LIVENESS_TICK_MS = 5_000
 
@@ -86,6 +85,7 @@ export class QuuuApp extends EventEmitter {
   private initialImport: NodeJS.Timeout | null = null
   private importTimer: NodeJS.Timeout | null = null
   private livenessTimer: NodeJS.Timeout | null = null
+  private readonly importChanges = new SessionLogChanges()
   private importing = false
   private stopped = false
   readonly tasks: TaskOperations
@@ -299,8 +299,16 @@ export class QuuuApp extends EventEmitter {
   private startImport(): void {
     if (this.initialImport) clearTimeout(this.initialImport)
     if (this.importTimer) clearInterval(this.importTimer)
-    const run = (): void => {
+    this.importChanges.close()
+    let fullSyncDue = false
+    const run = (recentOnly = false): void => {
+      // If discovery is still in flight at the minute boundary, catch up on the next tick.
+      if (!recentOnly) fullSyncDue = true
       if (this.stopped || this.importing || !this.settings.getSettings().importExternalSessions) return
+      const changes = this.importChanges.take()
+      if (!fullSyncDue && !changes.size) return
+      const recent = fullSyncDue ? undefined : { adapters: changes, since: new Date(Date.now() - IMPORT_SYNC_MS) }
+      fullSyncDue = false
       this.importing = true
       const settings = this.settings.getSettings()
       const active = (): boolean => {
@@ -309,7 +317,7 @@ export class QuuuApp extends EventEmitter {
           current.importHistoryDays === settings.importHistoryDays && current.importCreateProjects === settings.importCreateProjects
       }
       // Runs can launch while discovery yields. Re-bind immediately before applying its results.
-      void this.importer.syncInBackground(settings, active, () => this.attachSessions())
+      void this.importer.syncInBackground(settings, active, () => this.attachSessions(), recent)
         .then(result => {
           if (result && (result.createdTasks > 0 || result.updated > 0)) this.changed()
         })
@@ -326,6 +334,7 @@ export class QuuuApp extends EventEmitter {
     this.livenessTimer = setInterval(() => {
       this.attachSessions()
       this.refreshImportedLiveness()
+      run(true)
     }, LIVENESS_TICK_MS)
     this.livenessTimer.unref?.()
   }
@@ -347,7 +356,7 @@ export class QuuuApp extends EventEmitter {
   }
 
 
-  /** Check whether running imports have finished. Cheap, so only this runs on the short cycle. */
+  /** Check whether running imports have finished, even if the log is now gone. */
   private refreshImportedLiveness(): void {
     try {
       if (this.importer.refreshRunning() > 0) this.changed()
@@ -381,6 +390,7 @@ export class QuuuApp extends EventEmitter {
     if (this.initialImport) clearTimeout(this.initialImport)
     if (this.importTimer) clearInterval(this.importTimer)
     if (this.livenessTimer) clearInterval(this.livenessTimer)
+    this.importChanges.close()
     this.mobile.shutdown()
     this.scheduler.stop()
     for (const view of this.sessionViews) view.closeSession()

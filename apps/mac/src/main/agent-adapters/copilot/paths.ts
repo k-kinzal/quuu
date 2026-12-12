@@ -23,7 +23,6 @@ export interface CopilotWorkspace {
   cwd: string
   title: string | null
   createdAt: string | null
-  updatedAt: string | null
 }
 
 export function copilotSessionDir(sessionId: string): string {
@@ -58,8 +57,7 @@ export function readCopilotWorkspace(sessionId: string): CopilotWorkspace | null
     sessionId: fields.get('id') ?? sessionId,
     cwd,
     title: name && name.length > 0 ? name : null,
-    createdAt: fields.get('created_at') ?? null,
-    updatedAt: fields.get('updated_at') ?? null
+    createdAt: fields.get('created_at') ?? null
   }
 }
 

@@ -436,6 +436,12 @@ describe('importing external sessions', () => {
     expect(repo.listAgents(db).map((a) => a.name)).toEqual(['opencode (external)'])
   })
 
+  it('opencode: a burst of newer child sessions cannot displace the parent at the query limit', () => {
+    writeOpencode('ses_main', 'Parent', { ageMs: 30_000 })
+    writeOpencode('ses_worker', 'Child', { parentId: 'ses_main' })
+    expect(discoverSessions({ since: null, limit: 1 }).map(s => s.sessionId)).toEqual(['ses_main'])
+  })
+
   it('opencode: does not list a session an agent started for itself', () => {
     writeOpencode('ses_parent', '親の依頼', { ageMs: 60 * 60 * 1000, idle: true })
     writeOpencode('ses_sub', '子の作業', { ageMs: 60 * 60 * 1000, idle: true, parentId: 'ses_parent' })

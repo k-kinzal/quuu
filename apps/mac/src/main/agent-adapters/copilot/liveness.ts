@@ -1,45 +1,27 @@
-import {
-  closeSync,
-  openSync,
-  readSync,
-  statSync
-} from 'node:fs'
-import { join } from 'node:path'
-import { copilotSessionsDir } from '../../appPaths.js'
+import { readLogTail } from '../../platform/runProcess.js'
 import { NO_LIVENESS, type ProviderLiveness } from '../liveness.js'
-export function probeLiveness(): ProviderLiveness {
+import { copilotEventsPath } from './paths.js'
 
+export function probeLiveness(): ProviderLiveness {
   return { ...NO_LIVENESS, finished: copilotHasShutdown }
 }
 
-/** Tail bytes to scan for the finish marker. `session.shutdown` comes as the last line. */
-const TAIL_BYTES = 8 * 1024
-
 /**
- * Did Copilot write its finish marker?
- *
- * Called only to inspect running sessions, so just a handful of targets.
- * Read only the tail (events.jsonl can exceed 40MB).
+ * Resuming appends to the same log. Only the newest lifecycle event counts, and quoting
+ * an event in a prompt or tool result must never close the session.
  */
 function copilotHasShutdown(sessionId: string): boolean {
-  const path = join(copilotSessionsDir(), sessionId, 'events.jsonl')
-  let fd: number
-  let size: number
-  try {
-    size = statSync(path).size
-    fd = openSync(path, 'r')
-  } catch {
-    return false
+  const lines = readLogTail(copilotEventsPath(sessionId)).split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]
+    if (!line.includes('"session.')) continue
+    try {
+      const event = JSON.parse(line) as { type?: string } | null
+      if (event?.type === 'session.shutdown') return true
+      if (event?.type === 'session.resume' || event?.type === 'session.start') return false
+    } catch {
+      // The bounded tail may start or end partway through a record.
+    }
   }
-
-  try {
-    const length = Math.min(TAIL_BYTES, size)
-    const buf = Buffer.allocUnsafe(length)
-    const read = readSync(fd, buf, 0, length, Math.max(0, size - length))
-    return buf.subarray(0, read).toString('utf8').includes('"session.shutdown"')
-  } catch {
-    return false
-  } finally {
-    closeSync(fd)
-  }
+  return false
 }

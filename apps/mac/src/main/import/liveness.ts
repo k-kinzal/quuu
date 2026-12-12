@@ -23,7 +23,7 @@ export interface LivenessProbe {
    * not the inverse of has(). The finish marker is checked independently so a
    * merely silent session is not dropped to done.
    */
-  finished(adapter: LogAdapter, sessionId: string): boolean
+  finished(adapter: LogAdapter, sessionId: string, logPath?: string): boolean
 }
 
 export function resetLivenessMemo(): void {
@@ -35,7 +35,7 @@ export function probeLiveSessions(now = Date.now()): LivenessProbe {
   has: (adapter, id) => probes.get(adapter)?.has(id) ?? false,
   confirmed: (adapter, id) => probes.get(adapter)?.confirmed(id) ?? null,
   authoritative: (adapter, id) => probes.get(adapter)?.authoritative(id) ?? false,
-  finished: (adapter, id) => probes.get(adapter)?.finished(id) ?? false
+  finished: (adapter, id, path) => probes.get(adapter)?.finished(id, path) ?? false
  }
 }
 export const NO_LIVENESS: LivenessProbe = {

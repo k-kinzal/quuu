@@ -1863,22 +1863,19 @@ export function setRunSessionId(
   return getRun(db, id)!
 }
 
-/**
- * Was Quuu itself running something in that working directory at that time?
- *
- * The backstop that keeps import from mistaking an agent we launched for an external session.
- * Even when exclusion by session ID does not work (a setup that does not pass the ID to the CLI),
- * the fact that we were running in the same place at the same time still stands.
- */
-export function hasOwnRunCovering(db: Db, cwd: string, atIso: string): boolean {
+/** A shared store cannot identify a session by path. Use null for those runs. */
+export function hasOwnRunCovering(db: Db, cwd: string, atIso: string, adapter: LogAdapter, uniquePath: string | null): boolean {
+  // A provisional ID can change until the CLI binds its log. Once bound, another log
+  // belongs to a different session even if both CLIs are working in the same project.
   const row = db
     .prepare(
       `SELECT 1 AS x FROM runs
-       WHERE source = 'user' AND cwd = ? AND started_at <= ?
+       WHERE source = 'user' AND runner_id IS NULL AND cwd = ? AND started_at <= ?
          AND (ended_at IS NULL OR ended_at >= ?)
+         AND (session_log_path = ? OR (session_log_path IS NULL AND log_adapter IN (?, 'stdout')))
        LIMIT 1`
     )
-    .get(cwd, atIso, atIso) as Row | undefined
+    .get(cwd, atIso, atIso, uniquePath, adapter) as Row | undefined
   return row !== undefined
 }
 
@@ -2163,6 +2160,12 @@ export function readyTaskIds(db: Db, now: string): Array<{ task_id: string; proj
 export function findImportedRun(db: Db, key: string): { runId: string; taskId: string } | null {
   const row = db.prepare('SELECT id, task_id FROM runs WHERE external_key = ?').get(key) as { id: string; task_id: string } | undefined
   return row ? { runId: row.id, taskId: row.task_id } : null
+}
+
+/** Imports have no separate stdout receipt. Both references must follow a recovered parent log. */
+export function setImportedLogPath(db: Db, runId: string, path: string): void {
+  db.prepare("UPDATE runs SET session_log_path = ?, stdout_log_path = ? WHERE id = ? AND source = 'imported'")
+    .run(path, path, runId)
 }
 
 export function managedSessionIds(db: Db): Set<string> {

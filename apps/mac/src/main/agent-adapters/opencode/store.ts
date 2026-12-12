@@ -130,11 +130,11 @@ export function opencodeSessionExists(sessionId: string): boolean {
 }
 
 /**
- * Sessions, newest change first.
+ * Sessions, newest change first within each group.
  *
  * Import reads the whole list rather than walking a directory tree, because there is no tree.
- * Sub-sessions (`parent_id`) are included: whether a sub-agent counts as work is import's call,
- * not this reader's.
+ * Both discovery and identity look for top-level work. A burst of child sessions must not
+ * crowd the parent out of the bounded query. Import still accounts for children it sees.
  */
 export function listOpencodeSessions(options: { sinceMs?: number; limit?: number } = {}): OpencodeSession[] {
   const db = open()
@@ -146,7 +146,7 @@ export function listOpencodeSessions(options: { sinceMs?: number; limit?: number
       .prepare(
         `SELECT ${SESSION_COLUMNS} FROM session_v2
           WHERE time_updated >= ?
-          ORDER BY time_updated DESC
+          ORDER BY (parent_id IS NOT NULL AND parent_id <> ''), time_updated DESC
           LIMIT ?`
       )
       .all(since, limit) as SessionRow[]

@@ -1,7 +1,7 @@
 import {
   statSync
 } from 'node:fs'
-import { DEEP_BYTES, HEAD_BYTES, discoverFiles, firstLine, readHead, type ExternalLogs, type ExternalSession } from '../external.js'
+import { DEEP_BYTES, HEAD_BYTES, discoverFiles, firstLine, readHead, startedByProgram, type ExternalLogs, type ExternalSession } from '../external.js'
 import { layout } from './layout.js'
 
 // ---------------------------------------------------------------------------
@@ -29,11 +29,17 @@ function readCodexSession(path: string, bytes = HEAD_BYTES): ExternalSession | n
     const payload = entry.payload as Record<string, unknown> | undefined
 
     if (entry.type === 'session_meta' && payload) {
+      // A spawned thread can share session_id with the parent while writing its own rollout.
+      const source = payload.source
+      if (payload.parent_thread_id || source === 'subagent' ||
+        (source && typeof source === 'object' && 'subagent' in source)) return null
       if (typeof payload.cwd === 'string') cwd = payload.cwd
-      if (typeof payload.session_id === 'string') sessionId = payload.session_id
+      if (typeof payload.session_id === 'string' && payload.session_id) sessionId = payload.session_id
+      else if (typeof payload.id === 'string') sessionId = payload.id
       if (typeof payload.timestamp === 'string') startedAt = payload.timestamp
       // Origin. `codex exec` (program-started) and interactive sessions split here
-      if (typeof payload.originator === 'string') originator = payload.originator
+      if (source === 'exec') originator = 'codex_exec'
+      else if (typeof payload.originator === 'string') originator = payload.originator
     }
 
     // Use the first human-written message as the title.
@@ -53,15 +59,12 @@ function readCodexSession(path: string, bytes = HEAD_BYTES): ExternalSession | n
     if (cwd && sessionId && startedAt && title) break
   }
 
-  if (!cwd || !sessionId) return null
-
-  // Re-read one level deeper only when no title was found
-  if (!title && bytes < DEEP_BYTES && statSync(path).size > bytes) {
-    const deeper = readCodexSession(path, DEEP_BYTES)
-    if (deeper?.title) return deeper
-  }
-
   const stat = statSync(path)
+  // Base instructions can push the end of session_meta itself beyond the normal head.
+  if ((!cwd || !sessionId || (!title && !startedByProgram(originator))) && bytes < DEEP_BYTES && stat.size > bytes) {
+    return readCodexSession(path, DEEP_BYTES)
+  }
+  if (!cwd || !sessionId) return null
   return {
     adapter: 'codex',
     key: `codex:${sessionId}`,

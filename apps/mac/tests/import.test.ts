@@ -2,14 +2,20 @@ import { sessionOptions } from '../src/main/agents/sessionOptions.js'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { setImmediate as yieldToApp } from 'node:timers/promises'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { QuuuApp } from '../src/main/bootstrap.js'
+import { SessionLogChanges } from '../src/main/import/changes.js'
 import type { AppSnapshot } from '../src/main/snapshot.js'
 import { DEFAULT_SETTINGS } from '../src/main/settings/types.js'
 import type { Db } from '../src/main/db/database.js'
 import * as repo from '../src/main/db/repo.js'
 import { SessionImporter } from '../src/main/import/importer.js'
+import { LogAdapterSchema } from '../src/api/schemas/agents.js'
+import { IMPORTABLE_ADAPTERS } from '../src/main/agents/cliAdapter.js'
+import { adapterFor } from '../src/main/agent-adapters/registry.js'
+import { cliForId } from '../src/main/agent-clis/registry.js'
 import { resetLivenessMemo } from '../src/main/import/liveness.js'
 import { Runner } from '../src/main/execution/runner.js'
 import { Scheduler } from '../src/main/execution/scheduler.js'
@@ -185,6 +191,153 @@ function writeCodex(
 const settings = { ...DEFAULT_SETTINGS, importHistoryDays: 30 }
 
 describe('importing external sessions', () => {
+  it('supports discovery for every CLI offered by the API', () => {
+    expect([...IMPORTABLE_ADAPTERS].sort()).toEqual(
+      LogAdapterSchema.options.map(option => option.value).filter(id => id !== 'stdout').sort()
+    )
+    for (const id of IMPORTABLE_ADAPTERS) {
+      const adapter = adapterFor(id)
+      expect(adapter.id).toBe(id)
+      expect(adapter.cli).toBeTruthy()
+      expect(adapter.cli).toBe(cliForId(id))
+      expect(adapter.external).toBeDefined()
+    }
+  })
+
+  it('coalesces changes in a watched project into one provider notification', async () => {
+    const path = writeClaude('watched', 'Initial', 600_000)
+    const changes = new SessionLogChanges()
+    try {
+      expect(changes.take()).toEqual(new Set(['claude']))
+      appendFileSync(path, line({ type: 'assistant' }))
+      appendFileSync(path, line({ type: 'user' }))
+      await vi.waitFor(() => expect(changes.take()).toEqual(new Set(['claude'])), { timeout: 3000 })
+    } finally {
+      changes.close()
+    }
+  })
+
+  it('discovers a newly installed CLI on the short tick and keeps history on the full scan', async () => {
+    vi.stubEnv('QUUU_USER_DATA', root)
+    const app = new QuuuApp(':memory:')
+    const scan = vi.spyOn(app.importer, 'syncInBackground')
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    try {
+      app.settings.setSettings({ importExternalSessions: true })
+      await vi.advanceTimersByTimeAsync(1200)
+      await scan.mock.results[0].value
+      writeClaude('active', 'New session', 0)
+      writeClaude('history', 'Older session', 600_000)
+      await vi.advanceTimersByTimeAsync(3800)
+      await scan.mock.results[1].value
+      expect(repo.listTasks(app.db).map(t => t.title)).toEqual(['New session'])
+      await vi.advanceTimersByTimeAsync(55_000)
+      await scan.mock.results.at(-1)?.value
+      expect(repo.listTasks(app.db)).toHaveLength(2)
+
+      app.settings.setSettings({ importExternalSessions: false })
+      writeCodex('disabled', 'Disabled', 0)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(repo.listTasks(app.db)).toHaveLength(2)
+    } finally {
+      app.shutdown()
+      app.db.close()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('imports independent sessions in a busy project once the managed log is known', async () => {
+    const db = memoryDb()
+    const agent = makeAgent(db, { name: 'Codex', command: 'codex', logAdapter: 'codex' })
+    const project = makeProject(db, { name: 'Project', targetId: agent, path: work })
+    const run = occupy(db, makeTask(db, project, 'Managed'), agent)
+    repo.setRunWorkspace(db, run, work, [])
+    const managed = writeCodex('managed', 'Managed', 0)
+    writeClaude('independent', 'Claude outside Quuu', 0, { startedAt: new Date().toISOString() })
+    writeCodex('interactive', 'Codex outside Quuu', 0, { originator: 'codex-tui' })
+
+    const importer = new SessionImporter(db)
+    // Until Codex announces its ID both Codex logs could be ours. Claude cannot be.
+    expect(importer.sync(settings)).toMatchObject({ createdTasks: 1, running: 1 })
+    expect(repo.listActiveRuns(db).filter(r => r.source === 'imported').map(r => r.sessionId)).toEqual(['independent'])
+    repo.updateRun(db, run, { sessionId: 'managed', sessionLogPath: managed })
+    const result = await importer.syncInBackground(settings, () => true)
+    expect(result?.createdTasks).toBe(1)
+    expect(repo.listActiveRuns(db).map(r => r.sessionId).sort()).toEqual(['independent', 'interactive', 'managed'])
+    expect(importer.sync(settings).createdTasks).toBe(0)
+    db.close()
+  })
+
+  it('keeps a parent running when older Claude and Codex children carry the parent ID', () => {
+    const db = memoryDb()
+    const claude = writeClaude('parent', 'Parent', 0)
+    const codex = writeCodex('thread', 'Thread', 0)
+    const old = new Date(Date.now() - 600_000)
+    const child = join(dirname(claude), 'parent', 'subagents', 'agent-worker.jsonl')
+    mkdirSync(dirname(child), { recursive: true })
+    writeFileSync(child, line({ isSidechain: true, cwd: work, sessionId: 'parent', type: 'user' }))
+    utimesSync(child, old, old)
+    const sub = writeCodex('worker', 'Worker', 0)
+    writeFileSync(sub, line({ type: 'session_meta', payload: {
+      id: 'worker', session_id: 'thread', cwd: work, source: { subagent: { thread_spawn: {} } }
+    } }))
+    utimesSync(sub, old, old)
+    const importer = new SessionImporter(db)
+    importer.sync(settings)
+    expect(repo.listActiveRuns(db).map(r => r.sessionLogPath).sort()).toEqual([claude, codex].sort())
+    expect(repo.listTasks(db)).toHaveLength(2)
+    // An older build could already have picked the child. Repair it without creating a second task.
+    for (const run of repo.listActiveRuns(db)) {
+      repo.updateRun(db, run.id, { sessionLogPath: run.sessionId === 'parent' ? child : sub })
+    }
+    expect(importer.sync(settings).updated).toBe(2)
+    expect(repo.listActiveRuns(db).map(r => r.sessionLogPath).sort()).toEqual([claude, codex].sort())
+    expect(importer.sync(settings).updated).toBe(0)
+    db.close()
+  })
+
+  it('keeps program launches and child sessions from filling the whole import window', async () => {
+    const db = memoryDb()
+    writeClaude('human', 'Human', 30_000)
+    writeClaudePid('human')
+    for (let i = 0; i < 400; i++) {
+      writeClaude(`program-${i}`, 'Automated', 0, { entrypoint: 'sdk-cli' })
+    }
+    writeFileSync(writeClaude('side', 'Side chain', 0), line({ type: 'ai-title', sessionId: 'side' }) +
+      line({ isSidechain: true, sessionId: 'side', cwd: work }))
+    writeFileSync(writeCodex('child', 'Child', 0), line({
+      type: 'session_meta', payload: { session_id: 'child', cwd: work, parent_thread_id: 'another' }
+    }))
+    const result = await new SessionImporter(db).syncInBackground(settings, () => true)
+    expect(result?.createdTasks).toBe(1)
+    expect(repo.listActiveRuns(db).map(r => r.sessionId)).toEqual(['human'])
+    db.close()
+  })
+
+  it('reads large opening records and both Codex ID spellings without importing automated launches', () => {
+    const db = memoryDb()
+    const large = 'x'.repeat(70_000)
+    writeClaude('claude', large, 0, { entrypoint: 'cli' })
+    writeClaude('sdk', large, 0, { entrypoint: 'sdk-cli' })
+    for (const id of ['thread', 'legacy', 'exec']) {
+      const path = writeCodex(id, 'Test', 0)
+      writeFileSync(path, line({ type: 'session_meta', payload: {
+        ...(id === 'legacy' ? { session_id: id } : { id }),
+        cwd: work, source: id === 'exec' ? 'exec' : 'cli', base_instructions: { text: large }
+      } }) + line({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ text: id }] } }))
+    }
+    const importer = new SessionImporter(db)
+    importer.sync(settings)
+    expect(repo.listActiveRuns(db).map(r => r.sessionId).sort()).toEqual(['claude', 'legacy', 'thread'])
+    const rollout = repo.listActiveRuns(db).find(r => r.sessionId === 'thread')!.sessionLogPath!
+    appendFileSync(rollout, line({ type: 'event_msg', payload: { type: 'task_complete' } }))
+    expect(importer.refreshRunning()).toBe(1)
+    expect(importer.sync(settings).running).toBe(2)
+    db.close()
+  })
+
   it('discovers in the background without blocking the app and preserves import policy', async () => {
     const db = memoryDb()
     writeClaude('11111111-1111-1111-1111-111111111111', 'Human session', 60 * 60 * 1000)

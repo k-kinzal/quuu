@@ -47,8 +47,7 @@ export function readHead(path: string, bytes = HEAD_BYTES): string {
   }
 }
 
-export function walk(dir: string, out: string[], depth = 0): void {
-  if (depth > 6) return
+function walk(dir: string, out: string[], remaining = 6): void {
   let entries: Array<{ name: string; isDirectory(): boolean; isFile(): boolean }>
   try {
     entries = readdirSync(dir, { withFileTypes: true, encoding: 'utf8' })
@@ -57,7 +56,7 @@ export function walk(dir: string, out: string[], depth = 0): void {
   }
   for (const entry of entries) {
     const full = join(dir, entry.name)
-    if (entry.isDirectory()) walk(full, out, depth + 1)
+    if (entry.isDirectory() && remaining > 0) walk(full, out, remaining - 1)
     else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(full)
   }
 }
@@ -110,13 +109,13 @@ export function discoverFiles(layout: AdapterLayout, options: DiscoverOptions, d
   const root = layout.root()
   if (!existsSync(root)) return []
   const paths: string[] = []
-  if (depth === undefined) walk(root, paths)
-  else for (const dir of dirsAtDepth(root, depth)) paths.push(join(dir, leaf!))
+  if (leaf === undefined) walk(root, paths, depth)
+  else for (const dir of dirsAtDepth(root, depth ?? 0)) paths.push(join(dir, leaf))
   return paths.flatMap(path => {
     try {
       const stat = statSync(path)
       if (!stat.size) return []
-      const mtimeMs = layoutLastWrittenMs(layout, path) ?? stat.mtimeMs
+      const mtimeMs = layout.companions ? layoutLastWrittenMs(layout, path) ?? stat.mtimeMs : stat.mtimeMs
       return options.since && mtimeMs < options.since.getTime() ? [] : [{ path, mtimeMs }]
     } catch { return [] }
   })

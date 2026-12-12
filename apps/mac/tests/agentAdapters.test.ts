@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -635,6 +636,38 @@ describe('importing external sessions', () => {
     const session = found.find((s) => s.adapter === 'copilot')
     expect(session?.cwd).toBe(work)
     expect(session?.title).toBe('認証前の実行')
+  })
+
+  it('follows Grok and Copilot log writes when their summaries have stopped updating', async () => {
+    const db = memoryDb()
+    const importer = new SessionImporter(db)
+    const grok = writeGrok('grok-active', 'Grok', { ageMs: 600_000 })
+    const copilot = writeCopilot('copilot-active', 'Copilot', { ageMs: 600_000 })
+    expect(importer.sync(settings).running).toBe(0)
+    appendFileSync(grok, line({ type: 'assistant', content: 'Working' }))
+    appendFileSync(copilot, line({ type: 'assistant.message', data: { content: 'Working' } }))
+    const result = await importer.syncInBackground(settings, () => true)
+    expect(result).toMatchObject({ running: 2, updated: 2, createdTasks: 0 })
+    expect(importer.refreshRunning()).toBe(0)
+    expect(repo.listActiveRuns(db).map(run => run.exitCode)).toEqual([null, null])
+    expect(importer.refreshRunning(Date.now() + 181_000)).toBe(2)
+    db.close()
+  })
+
+  it('Copilot: follows the latest lifecycle event even when a message quotes a shutdown', () => {
+    const db = memoryDb()
+    const importer = new SessionImporter(db)
+    const path = writeCopilot('resume', 'Copilot', { shutdown: true })
+    expect(importer.sync(settings).running).toBe(0)
+    appendFileSync(path, line({ type: 'session.resume' }) +
+      line({ type: 'user.message', data: { content: 'session.shutdown' } }))
+    expect(importer.sync(settings).running).toBe(1)
+    expect(importer.refreshRunning()).toBe(0)
+    appendFileSync(path, line({ type: 'session.shutdown' }) + '{"type":"session.resume"')
+    expect(importer.refreshRunning()).toBe(1)
+    appendFileSync(path, '}\n')
+    expect(importer.sync(settings).running).toBe(1)
+    db.close()
   })
 
   it('Copilot: with a shutdown marker, does not report running even if it wrote a moment ago', () => {

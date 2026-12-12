@@ -11,10 +11,10 @@ import { importExternalSession, refreshImportedSession } from '../tasks/importSe
 import { externalAgentName } from '../agents/catalog.js'
 import type { Db } from '../db/database.js'
 import * as repo from '../db/repo.js'
-import { lastWrittenMs, resolveLogPath } from '../session/logAdapters.js'
+import { lastWrittenMs, resolveLogPath, sharesOneStore } from '../session/logAdapters.js'
 import { nowIso, truncate } from '../util.js'
 import type { ExternalSession } from './adapters.js'
-import { discoverSessions, discoverSessionsInBackground, startedByProgram } from './adapters.js'
+import { discoverSessions, discoverSessionsInBackground } from './adapters.js'
 import type { DiscoverOptions } from '../agent-adapters/external.js'
 import type { LivenessProbe } from './liveness.js'
 import { probeLiveSessions } from './liveness.js'
@@ -22,7 +22,7 @@ import { isMachineWorkspace } from './machineWorkspace.js'
 import { t } from '../i18n/index.js'
 
 /**
- * Import sessions started directly from Claude Code / Codex.
+ * Import sessions started directly outside Quuu.
  *
  * The goal: open Quuu and see what is running now and what has been done.
  * We prioritize state consistency over perfect reproduction:
@@ -77,17 +77,30 @@ export class SessionImporter {
   constructor(private db: Db) { }
 
   sync(settings: AppSettings, now = Date.now()): ImportResult {
-    const sessions = settings.importExternalSessions ? discoverSessions(this.options(settings, now)) : []
-    return this.apply(sessions, settings, now)
+    let skipped = 0
+    const sessions = settings.importExternalSessions
+      ? discoverSessions({ ...this.options(settings, now), onProgram: () => skipped++ })
+      : []
+    return this.apply(sessions, settings, now, skipped)
   }
 
-  async syncInBackground(settings: AppSettings, active: () => boolean, beforeApply: () => void = () => {}): Promise<ImportResult | null> {
+  async syncInBackground(
+    settings: AppSettings,
+    active: () => boolean,
+    beforeApply: () => void = () => {},
+    recent?: { adapters: ReadonlySet<LogAdapter>; since: Date }
+  ): Promise<ImportResult | null> {
     if (!settings.importExternalSessions) return null
-    const sessions = await discoverSessionsInBackground(this.options(settings, Date.now()), active)
+    let skipped = 0
+    const options = this.options(settings, Date.now())
+    if (recent && (!options.since || recent.since > options.since)) options.since = recent.since
+    const sessions = await discoverSessionsInBackground({
+      ...options, adapters: recent?.adapters, onProgram: () => skipped++
+    }, active)
     // Shutdown may already have closed the database while discovery yielded.
     if (!active()) return null
-    beforeApply()
-    return this.apply(sessions, settings, Date.now())
+    if (sessions.length > 0) beforeApply()
+    return this.apply(sessions, settings, Date.now(), skipped)
   }
 
   private options(settings: AppSettings, now: number): DiscoverOptions {
@@ -97,18 +110,16 @@ export class SessionImporter {
     }
   }
 
-  private apply(sessions: ExternalSession[], settings: AppSettings, now: number): ImportResult {
+  private apply(sessions: ExternalSession[], settings: AppSettings, now: number, skipped: number): ImportResult {
     const result: ImportResult = {
-      scanned: 0,
+      scanned: sessions.length + skipped,
       createdTasks: 0,
       createdProjects: 0,
       updated: 0,
       running: 0,
-      skipped: 0
+      skipped
     }
-    if (!settings.importExternalSessions) return result
-
-    result.scanned = sessions.length
+    if (!settings.importExternalSessions || sessions.length === 0) return result
 
     // Never import sessions Quuu itself started
     const own = repo.managedSessionIds(this.db)
@@ -117,38 +128,24 @@ export class SessionImporter {
 
     for (const session of sessions) {
       if (own.has(session.sessionId)) continue
-      /*
-       * Do not list subagents.
-       *
-       * A run started by a skill or another agent is not "work that person did".
-       * Observed: out of 684 sessions a chunk (claude sdk-cli 231 / codex exec family)
-       * fell in this bucket — nearly half the list was not human work.
-       */
-      if (startedByProgram(session.entrypoint)) {
-        result.skipped += 1
-        continue
-      }
       const running = isRunning(
         session.adapter,
         session.sessionId,
         now - Date.parse(session.updatedAt),
-        probe
+        probe,
+        session.logPath
       )
-      if (running) result.running += 1
 
       const existing = this.findByKey(session.key)
       if (existing) {
+        if (running) result.running += 1
         if (this.refresh(existing.runId, existing.taskId, session, running)) result.updated += 1
         continue
       }
 
-      // Even without a session ID match, if we were running something at the same
-      // place and time, that is an agent Quuu started. Importing it makes the same
-      // job appear twice and fills the project's concurrency slots doubly.
-      //
-      // Check only on creation. Skipping already-imported ones too would leave
-      // previously imported tasks stranded out of sync.
-      if (repo.hasOwnRunCovering(this.db, session.cwd, session.startedAt)) continue
+      // Only a new import can duplicate a managed launch pending identification.
+      const uniquePath = sharesOneStore(session.adapter) ? null : session.logPath
+      if (repo.hasOwnRunCovering(this.db, session.cwd, session.startedAt, session.adapter, uniquePath)) continue
       /*
        * A report being written is an agent too, and leaves the same trace. Imported, it shows up
        * as a task nobody asked for — appearing, confusingly, while other work is running.
@@ -160,6 +157,7 @@ export class SessionImporter {
       if (!project) continue
 
       this.create(session, project.id, running)
+      if (running) result.running += 1
       result.createdTasks += 1
     }
 
@@ -195,7 +193,7 @@ export class SessionImporter {
       // If the log is gone there is no way left to follow it. Close it rather than leave it running.
       const idleMs = mtimeMs === null ? Number.POSITIVE_INFINITY : now - mtimeMs
 
-      if (isRunning(adapterOf(run), run.sessionId, idleMs, probe)) continue
+      if (isRunning(adapterOf(run), run.sessionId, idleMs, probe, path ?? undefined)) continue
 
       const endedAt = mtimeMs === null ? nowIso() : new Date(mtimeMs).toISOString()
       if (refreshImportedSession(this.db, run, task, false, endedAt)) changed += 1
@@ -213,7 +211,7 @@ export class SessionImporter {
     if (recorded && existsSync(recorded)) return recorded
 
     const found = resolveLogPath(adapterOf(run), run.cwd, run.sessionId)
-    if (found) repo.updateRun(this.db, run.id, { sessionLogPath: found })
+    if (found) repo.setImportedLogPath(this.db, run.id, found)
     return found
   }
 
@@ -238,6 +236,12 @@ export class SessionImporter {
     if (!run || !task) return false
 
     let changed = false
+
+    // Old imports may still point at a child that shared its parent's ID.
+    if (run.sessionLogPath !== session.logPath) {
+      repo.setImportedLogPath(this.db, run.id, session.logPath)
+      changed = true
+    }
 
     // Right after start the title may not be readable yet. Swap it in when it appears later.
     // Names a human re-assigned are never overwritten.
@@ -375,10 +379,11 @@ export function isRunning(
   adapter: LogAdapter,
   sessionId: string,
   idleMs: number,
-  probe: LivenessProbe
+  probe: LivenessProbe,
+  logPath?: string
 ): boolean {
   // A finish marker means finished even if the last write was moments ago (Copilot)
-  if (probe.finished(adapter, sessionId)) return false
+  if (probe.finished(adapter, sessionId, logPath)) return false
   if (probe.has(adapter, sessionId)) {
     // Normally avoid OS queries; only trace down to the process once it might be debris.
     if (idleMs < STALE_SIGNAL_MS) return true

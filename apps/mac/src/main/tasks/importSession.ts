@@ -77,6 +77,7 @@ export function refreshImportedSession(db: Db, run: Run, task: Task, running: bo
     if (run.status !== expectedRun || run.errorKind !== null) {
       repo.updateRun(db, run.id, {
         status: expectedRun,
+        exitCode: running ? null : 0,
         errorKind: null,
         errorMessage: '',
         endedAt: running ? null : endedAt

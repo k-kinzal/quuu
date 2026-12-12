@@ -28,7 +28,8 @@ function readCopilotSession(eventsPath: string): ExternalSession | null {
     title: workspace?.title ?? readCopilotTitle(eventsPath),
     logPath: eventsPath,
     startedAt: workspace?.createdAt ?? fromEvents?.startedAt ?? stat.birthtime.toISOString(),
-    updatedAt: workspace?.updatedAt ?? stat.mtime.toISOString(),
+    // workspace.yaml need not change while a turn streams events.
+    updatedAt: stat.mtime.toISOString(),
     command: 'copilot',
     // No origin marker is written (observed). Treat as typed by a human.
     entrypoint: null

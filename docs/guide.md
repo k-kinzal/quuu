@@ -293,6 +293,7 @@ The flip side: quitting Quuu does not stop the agents. To stop one, **cancel** t
 | `QUUU_CODEX_SESSIONS_DIR` | Root of Codex session logs (default: `~/.codex/sessions`) |
 | `QUUU_CODEX_LOCKS_DIR` | Locks Codex writes for open threads (default: `~/.codex/thread-writer-locks`). A thread whose latest turn has ended is not treated as running |
 | `QUUU_CURSOR_CHATS_DIR` | Root of Cursor chats (default: `~/.cursor/chats`) |
+| `QUUU_CURSOR_AGENT_LOGS_DIR` | Cursor CLI logs used to match chats to running processes (default: `cursor-agent-logs-<uid>` in the system temp directory) |
 | `QUUU_GROK_SESSIONS_DIR` | Root of Grok sessions (default: `~/.grok/sessions`) |
 | `QUUU_COPILOT_SESSIONS_DIR` | Root of GitHub Copilot sessions (default: `~/.copilot/session-state`) |
 | `QUUU_AGY_DIR` | Everything the Antigravity CLI wrote (default: `~/.gemini/antigravity-cli`) |
@@ -611,15 +612,22 @@ what is running now and what has been done" holds.
 |------|------|
 | Detection source | The locations in the table below (Claude Code / Codex / Cursor / Grok / Copilot / Antigravity / opencode / Pi / DSH) |
 | Project | Resolved from the session's working directory. Auto-created if absent and assigned the default agent group when one is marked. Existing and restored projects keep their saved target |
-| Status | **Running** if there is a liveness marker; **Done** on an exit marker or sustained silence (CLIs without markers are judged by updates within the last 3 minutes) |
-| Sync | 1.2 s after launch + every 60 s thereafter. Running it any number of times never duplicates (matched via `external_key`) |
-| Consistency | Stopped sessions fall to Done on the next sync. **States a human has touched are never overwritten** |
+| Status | A finish event takes precedence over a live marker. When neither can be checked, Quuu uses the last 3 minutes of activity (10 minutes for Cursor) |
+| Discovery | Quuu checks for new and resumed sessions every 5 seconds for CLIs whose log folders changed. A full scan 1.2 seconds after launch and every 60 seconds covers missed notifications and folders that cannot be watched |
+| Consistency | Quuu checks running sessions every 5 seconds. Resuming an imported session updates the same task, matched by CLI and session ID. Manual states such as Review and Draft are preserved |
 | Safety | Import records external sessions as Running or Done without queueing them. The import agent is always disabled |
-| Exclusions | Sessions Quuu itself launched, and subagents (launched by another agent), are not imported |
+| Exclusions | Quuu skips its own sessions (including external resumes of managed IDs), hooks, reports, and identifiable program launches and subagents |
 | Machine workspaces | A session never creates a project in a workspace a machine made for itself (an orchestrator's disposable checkout); the session is not imported. See below |
 
 Configured in **Settings › General › Session import** (enable, auto-create, days to
 look back, manual run).
+
+Separate sessions can run in the same project at the same time. While Quuu is still
+identifying the log for a local run, it defers new sessions from the same CLI that
+started in the same directory during that run. A plain stdout run has no known CLI,
+so the safeguard covers all CLIs in that case. Once Quuu identifies the log, it can
+import other sessions independently. Each scan considers up to 400 distinct sessions
+after filtering identifiable program launches and subagents.
 
 ### Directories that never become projects
 
@@ -670,9 +678,9 @@ provider implementations live in
 |-----|---------------|----------------------|-------------|
 | Claude Code | `~/.claude/projects/<slug>/<id>.jsonl` | `--session-id` | `~/.claude/sessions/<pid>.json` (pid liveness also checked) |
 | Codex | `~/.codex/sessions/<date>/rollout-<id>.jsonl` | No | `~/.codex/thread-writer-locks/<id>.lock`, unless the rollout's latest turn has already ended (`task_complete` or `turn_aborted`) |
-| Cursor | `~/.cursor/chats/<md5(cwd)>/<id>/store.db` (SQLite) | `--resume` (created even for an unused ID) | No marker → modification time |
-| Grok | `~/.grok/sessions/<percent-encoded cwd>/<id>/chat_history.jsonl` | `--session-id` | No marker → modification time |
-| GitHub Copilot | `~/.copilot/session-state/<id>/events.jsonl` | No | Ended once `session.shutdown` is written |
+| Cursor | `~/.cursor/chats/<md5(cwd)>/<id>/store.db` (SQLite) | `--resume` (created even for an unused ID) | CLI process when known, otherwise the newest update to the store, WAL or metadata |
+| Grok | `~/.grok/sessions/<percent-encoded cwd>/<id>/chat_history.jsonl` | `--session-id` | Last write to the chat history |
+| GitHub Copilot | `~/.copilot/session-state/<id>/events.jsonl` | No | `session.shutdown` ends a session until a later `session.resume` or `session.start`. Activity follows writes to the event log |
 | Antigravity | `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` | No (the CLI announces the conversation it opened on the first line of `--output-format stream-json`) | No marker → modification time |
 | Pi | `~/.pi/agent/sessions/--<encoded cwd>--/<timestamp>_<id>.jsonl` | `--session-id` (1.1+); resume with `--session` | No marker → modification time |
 | DSH | `~/.dsh/sessions/--<encoded cwd>--/<sessionId>/session.v4.jsonl.zstd` | Generated on launch (`--json` stdout); resume with `--session-id` | No marker → modification time |

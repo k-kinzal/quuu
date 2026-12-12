@@ -1,6 +1,5 @@
-import {
-  opencodeDbPath
-} from '../../appPaths.js'
+import { dirname } from 'node:path'
+import { opencodeDbPath } from '../../appPaths.js'
 import type { AdapterLayout } from '../layout.js'
 import { opencodeSessionExists, readOpencodeSession } from './store.js'
 
@@ -8,8 +7,8 @@ export const layout: AdapterLayout = {
 
   // `--session` on an id that does not exist exits with "Session not found" (measured)
   acceptsSessionId: false,
-  // One store, so there is no tree to sweep for a session that could not be found by id
-  root: () => '',
+  // Watch the directory so writes to the WAL wake discovery before a checkpoint.
+  root: () => dirname(opencodeDbPath()),
   dirFor: () => null,
   /*
    * The store holds every session, so its mere existence says nothing. Answering with the path

@@ -1,15 +1,15 @@
 import {
   statSync
 } from 'node:fs'
-import { discoverFiles, firstLine, readHead, type ExternalLogs, type ExternalSession } from '../external.js'
+import { DEEP_BYTES, HEAD_BYTES, discoverFiles, firstLine, readHead, type ExternalLogs, type ExternalSession } from '../external.js'
 import { layout } from './layout.js'
 
 // ---------------------------------------------------------------------------
 // Claude Code
 // ---------------------------------------------------------------------------
 
-function readClaudeSession(path: string): ExternalSession | null {
-  const head = readHead(path)
+function readClaudeSession(path: string, bytes = HEAD_BYTES): ExternalSession | null {
+  const head = readHead(path, bytes)
   const lines = head.split('\n')
 
   let cwd = ''
@@ -26,6 +26,8 @@ function readClaudeSession(path: string): ExternalSession | null {
     } catch {
       continue
     }
+    // Sidechains can repeat the parent's session ID. Only the opening records establish origin.
+    if ((!cwd || !sessionId) && entry.isSidechain === true) return null
     if (typeof entry.cwd === 'string' && !cwd) cwd = entry.cwd
     if (typeof entry.sessionId === 'string' && !sessionId) sessionId = entry.sessionId
     if (typeof entry.timestamp === 'string' && !startedAt) startedAt = entry.timestamp
@@ -39,9 +41,11 @@ function readClaudeSession(path: string): ExternalSession | null {
     if (cwd && sessionId && startedAt && title && entrypoint) break
   }
 
-  if (!cwd || !sessionId) return null
-
   const stat = statSync(path)
+  if (!cwd || !sessionId) {
+    // A large first prompt can put the end of the first JSON record beyond the normal head.
+    return bytes < DEEP_BYTES && stat.size > bytes ? readClaudeSession(path, DEEP_BYTES) : null
+  }
   return {
     adapter: 'claude',
     key: `claude:${sessionId}`,
@@ -56,6 +60,7 @@ function readClaudeSession(path: string): ExternalSession | null {
   }
 }
 export const external: ExternalLogs = {
-  files: options => discoverFiles(layout, options),
+  // Top-level logs live directly under a project. Never descend into <id>/subagents/.
+  files: options => discoverFiles(layout, options, 1),
   read: file => readClaudeSession(file.path)
 }

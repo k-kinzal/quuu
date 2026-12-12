@@ -36,10 +36,11 @@ export function probeLiveness(): ProviderLiveness {
      * that way fills the project's only concurrency slot, so queued tasks never start while
      * every agent slot stays free. The rollout is what says the turn is over.
      */
-    finished: id => {
+    finished: (id, path) => {
       const known = turnEnded.get(id)
       if (known !== undefined) return known
-      const ended = codexTurnEnded(id)
+      // Discovery already knows the rollout, even for IDs that do not encode a date.
+      const ended = codexTurnEnded(path ?? resolveCodexLog(id))
       turnEnded.set(id, ended)
       return ended
     },
@@ -57,8 +58,7 @@ const TAIL_BYTES = 64 * 1024
  * tail is ignored, and a tail with neither marker is not treated as finished: a long tool call
  * can push the start out of view, and the lock is what keeps that session running.
  */
-function codexTurnEnded(sessionId: string): boolean {
-  const path = resolveCodexLog(sessionId)
+function codexTurnEnded(path: string | null): boolean {
   if (!path) return false
   let fd: number
   let size: number
