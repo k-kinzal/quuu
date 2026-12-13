@@ -5,7 +5,6 @@ import { dirname } from 'node:path'
 import { adapterFor } from '../agent-adapters/registry.js'
 import { isStoreParser, type SessionParser as Parser } from '../agent-adapters/types.js'
 import type { LogAdapter } from '../agents/cliAdapter.js'
-import { readsWholeStore } from './logAdapters.js'
 import type { MessageBuffer } from './messageBuffer.js'
 import type { SessionMessage, SessionSnapshot } from './types.js'
 
@@ -52,19 +51,8 @@ interface OpenTarget {
 export { isStoreParser } from '../agent-adapters/types.js'
 export type { StoreParser } from '../agent-adapters/types.js'
 
-export function newParser(mode: LogAdapter, imageNamespace?: string, buffer?: MessageBuffer): Parser {
-  return adapterFor(mode).createParser(imageNamespace, buffer)
-}
-
-/**
- * Is this a layout that gets replaced wholesale rather than appended to?
- *
- * Cursor keeps content in SQLite in a content-addressed form and opencode keeps every session in
- * one SQLite store, so in both the contents are swapped out every turn. Following along by byte
- * offset does not hold up. Which layouts these are is owned by `logAdapters.ts`.
- */
-function isSnapshotMode(mode: LogAdapter): boolean {
-  return readsWholeStore(mode)
+export function newParser(mode: LogAdapter, logPath?: string, imageNamespace?: string, buffer?: MessageBuffer): Parser {
+  return adapterFor(mode).createParser(imageNamespace, buffer, logPath)
 }
 
 /**
@@ -91,7 +79,7 @@ export class SessionWatcher extends EventEmitter {
   open(target: OpenTarget): SessionSnapshot {
     this.close()
     this.target = target
-    this.parser = newParser(target.mode)
+    this.parser = newParser(target.mode, target.logPath)
     this.stdoutBuffer = ''
     this.snapshotStamp = ''
     this.offset = 0
@@ -269,7 +257,7 @@ export class SessionWatcher extends EventEmitter {
       mode,
       resolveWhilePresent: false
     }
-    this.parser = newParser(mode)
+    this.parser = newParser(mode, found.logPath)
     this.stdoutBuffer = ''
     this.snapshotStamp = ''
     this.offset = 0
@@ -311,7 +299,7 @@ export class SessionWatcher extends EventEmitter {
     if (!this.target) return -1
     const { logPath, mode } = this.target
 
-    if (isSnapshotMode(mode)) return this.reloadSnapshot(logPath)
+    if (isStoreParser(this.parser)) return this.reloadSnapshot(logPath)
 
     let size: number
     try {
@@ -325,7 +313,7 @@ export class SessionWatcher extends EventEmitter {
       this.offset = 0
       this.partial = ''
       if (mode === 'stdout') this.stdoutBuffer = ''
-      else this.parser = newParser(mode)
+      else this.parser = newParser(mode, logPath)
     }
     if (size === this.offset) return -1
 
@@ -340,7 +328,6 @@ export class SessionWatcher extends EventEmitter {
       return after === before ? Math.max(0, before - 1) : Math.max(0, before - 1)
     }
 
-    // A replacement-style parser never gets here (isSnapshotMode returned earlier)
     if (isStoreParser(this.parser)) return -1
 
     const text = this.partial + chunk
@@ -362,6 +349,8 @@ export function snapshotStamp(path: string): string {
   for (const target of [path, `${path}-wal`]) {
     try {
       const st = statSync(target)
+      // A read-only SQLite connection can create an empty WAL without changing the conversation.
+      if (target !== path && st.size === 0) { parts.push('-'); continue }
       parts.push(`${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`)
     } catch {
       parts.push('-')

@@ -103,6 +103,19 @@ The [Claude CLI documentation](https://code.claude.com/docs/en/headless) describ
 text, JSON and stream-JSON outputs. The diagnostic above is local observed evidence,
 not a promised universal message format.
 
+## Grok
+
+Grok 2.0.13 (unified) keeps each conversation in
+`~/.grok/agent-host/sessions/<id>/session.sqlite`. Resolve the run's session ID directly,
+including for completed runs whose execution receipts are gone. External discovery uses
+`meta.json` for the workspace, title and start time, and excludes `grok-headless` launches.
+The legacy `chat_history.jsonl` layout still uses the streaming parser.
+
+The manifest in `ItemTable` names the current root in `cursorDiskKV`. Grok and Cursor use
+the same root and message format with different database keys. Read the referenced
+messages in root order within one read transaction, including pending calls. A missing
+blob or wrong session ID leaves the last indexed conversation intact for a retry.
+
 ## Pi
 
 Pi uses its JSON event stream for run classification and its persisted v3 JSONL session

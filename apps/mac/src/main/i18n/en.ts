@@ -118,7 +118,7 @@ export const en = {
     claude: 'Claude Code (session logs in ~/.claude)',
     codex: 'Codex (session logs in ~/.codex)',
     cursor: 'Cursor (session logs in ~/.cursor/chats)',
-    grok: 'Grok (session logs in ~/.grok/sessions)',
+    grok: 'Grok (session logs in ~/.grok)',
     pi: 'Pi (session logs in ~/.pi/agent/sessions)',
     dsh: 'DSH (session logs in ~/.dsh/sessions)',
     copilot: 'GitHub Copilot (session logs in ~/.copilot)',

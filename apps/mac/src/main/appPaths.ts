@@ -75,6 +75,11 @@ export function grokSessionsDir(): string {
   return process.env.QUUU_GROK_SESSIONS_DIR ?? join(homedir(), '.grok', 'sessions')
 }
 
+// An override redirects both layouts, so an isolated run never consults the real Grok home.
+export function grokAgentHostSessionsDir(): string {
+  return process.env.QUUU_GROK_SESSIONS_DIR ?? join(homedir(), '.grok', 'agent-host', 'sessions')
+}
+
 /** Pi's session root; its own overrides also apply when inherited by Quuu. */
 export function piSessionsDir(): string {
   return process.env.QUUU_PI_SESSIONS_DIR ?? process.env.PI_CODING_AGENT_SESSION_DIR ??

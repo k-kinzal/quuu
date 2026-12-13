@@ -47,7 +47,8 @@ export interface AgentAdapter {
   resetLiveness?(): void
   idleWindowMs: number
   parserVersion: string
-  createParser(imageNamespace?: string, buffer?: MessageBuffer): SessionParser
+  /** Some providers have both stream and snapshot logs. Select by the resolved path. */
+  createParser(imageNamespace?: string, buffer?: MessageBuffer, logPath?: string): SessionParser
   classify(input: ClassifyInput): Classification
   classifyDetached(input: { output: string; limitPatterns: string[] }): Classification
   /** A native continuation dispatched by the provider but cut off by its successful CLI exit. */

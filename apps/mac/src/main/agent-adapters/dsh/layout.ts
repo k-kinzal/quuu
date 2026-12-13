@@ -87,7 +87,6 @@ function logInProjectDir(projectDir: string, sessionId: string, cwd?: string): s
 export const layout: AdapterLayout = {
   // `--session-id` adopts an existing Session only; an unknown ID is rejected by headless startup.
   acceptsSessionId: false,
-  wholeStore: true,
   root: dshSessionsDir,
   dirFor: (cwd) => join(dshSessionsDir(), dshProjectKey(cwd)),
   logPathFor: (cwd, sessionId) =>

@@ -27,8 +27,7 @@ export const layout: AdapterLayout = {
    * `store.db-shm` is left out. **Quuu merely reading it moves its mtime**, so including it
    * would make every chat look like it was written just now, forever.
    */
-  companions: (logPath) => [`${logPath}-wal`, join(dirname(logPath), 'meta.json')],
-  wholeStore: true
+  companions: (logPath) => [`${logPath}-wal`, join(dirname(logPath), 'meta.json')]
 }
 
 export function sessionCandidates(cwd: string) {

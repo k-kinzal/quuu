@@ -1,11 +1,13 @@
 import {
+  existsSync,
   readFileSync,
   statSync
 } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { DEEP_BYTES, decodeDirName, discoverFiles, firstLine, readHead, type ExternalLogs, type ExternalSession } from '../external.js'
 import { collectText, extractUserQuery } from '../parserUtil.js'
-import { layout } from './layout.js'
+import { hostLayout, layout } from './layout.js'
+import { grokMetadata, isGrokStore, STORE_NAME } from './store.js'
 
 // ---------------------------------------------------------------------------
 // Grok
@@ -84,7 +86,27 @@ function readGrokTitle(historyPath: string): string | null {
   }
   return null
 }
+
 export const external: ExternalLogs = {
-  files: options => discoverFiles(layout, options, 2, 'chat_history.jsonl'),
-  read: file => readGrokSession(file.path)
+  files: options => [
+    ...discoverFiles(hostLayout, options, 1, STORE_NAME),
+    ...discoverFiles(layout, options, 2, 'chat_history.jsonl')
+  ],
+  read: file => {
+    if (!isGrokStore(file.path)) return readGrokSession(file.path)
+    const meta = grokMetadata(file.path)
+    if (!meta) return null
+    return {
+      adapter: 'grok',
+      key: `grok:${meta.sessionId}`,
+      sessionId: meta.sessionId,
+      cwd: meta.cwd,
+      title: meta.title,
+      logPath: file.path,
+      startedAt: new Date(meta.createdAtMs ?? statSync(file.path).birthtimeMs).toISOString(),
+      updatedAt: new Date(file.mtimeMs).toISOString(),
+      command: 'grok',
+      entrypoint: existsSync(join(dirname(file.path), 'grok-headless')) ? 'grok-exec' : null
+    }
+  }
 }

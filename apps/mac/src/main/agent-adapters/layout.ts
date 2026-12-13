@@ -14,6 +14,8 @@ export interface AdapterLayout {
   scan?(sessionId: string): string | null
   /** The root where sessions live. The path is returned even when it does not exist. */
   root(): string
+  /** Providers may keep older sessions alongside a new storage layout. */
+  additionalRoots?(): string[]
   /**
    * Where the sessions for a cwd live.
    * Answers with the directory alone, so a watch can be set up before any log exists.
@@ -30,13 +32,6 @@ export interface AdapterLayout {
    * Adapters with no companions may omit it.
    */
   companions?(logPath: string): string[]
-  /**
-   * Is the whole conversation re-read on every change, instead of followed from a byte offset?
-   *
-   * True for the two layouts that keep their content in SQLite (cursor / opencode): rows are
-   * rewritten as a turn streams in, so "read on from where we stopped" reads nothing at all.
-   */
-  readonly wholeStore?: boolean
   /**
    * Does **one file hold every session**? (opencode alone.)
    *

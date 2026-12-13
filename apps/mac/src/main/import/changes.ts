@@ -14,7 +14,7 @@ export type ChangedScope = Set<string> | 'all'
  * burst, it falls back to scanning the whole provider root.
  */
 export class SessionLogChanges {
-  private watchers = new Map<LogAdapter, FSWatcher>()
+  private watchers = new Map<string, FSWatcher>()
   private pending = new Map<LogAdapter, ChangedScope>()
 
   private mark(id: LogAdapter, name: string | null | undefined, oneStore: boolean): void {
@@ -35,26 +35,28 @@ export class SessionLogChanges {
 
   takeScopes(): Map<LogAdapter, ChangedScope> {
     for (const id of IMPORTABLE_ADAPTERS) {
-      if (this.watchers.has(id)) continue
       const layout = adapterFor(id).layout
-      const root = layout.root()
-      // A CLI's first launch can create its directory long after Quuu opened.
-      if (!root || !existsSync(root)) continue
-      try {
-        const oneStore = layout.oneStore === true
-        const watcher = watch(root, { recursive: !oneStore, persistent: false }, (_, name) => {
-          // SQLite readers update the shared-memory file themselves.
-          if (typeof name === 'string' && name.endsWith('-shm')) return
-          this.mark(id, typeof name === 'string' ? name : null, oneStore)
-        })
-        watcher.on('error', () => {
-          watcher.close()
-          if (this.watchers.get(id) === watcher) this.watchers.delete(id)
-        })
-        this.watchers.set(id, watcher)
-        this.pending.set(id, 'all')
-      } catch {
-        // The directory may have disappeared. Retry on the next tick.
+      for (const root of [layout.root(), ...(layout.additionalRoots?.() ?? [])]) {
+        const key = `${id}:${root}`
+        if (this.watchers.has(key)) continue
+        // A CLI's first launch can create its directory long after Quuu opened.
+        if (!root || !existsSync(root)) continue
+        try {
+          const oneStore = layout.oneStore === true
+          const watcher = watch(root, { recursive: !oneStore, persistent: false }, (_, name) => {
+            // SQLite readers update the shared-memory file themselves.
+            if (typeof name === 'string' && name.endsWith('-shm')) return
+            this.mark(id, typeof name === 'string' ? name : null, oneStore)
+          })
+          watcher.on('error', () => {
+            watcher.close()
+            if (this.watchers.get(key) === watcher) this.watchers.delete(key)
+          })
+          this.watchers.set(key, watcher)
+          this.pending.set(id, 'all')
+        } catch {
+          // The directory may have disappeared. Retry on the next tick.
+        }
       }
     }
     const changes = this.pending

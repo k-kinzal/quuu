@@ -1,7 +1,6 @@
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs'
 import type { LogAdapter } from '../agents/cliAdapter.js'
 import { t } from '../i18n/index.js'
-import { readsWholeStore } from '../session/logAdapters.js'
 import { isStoreParser, newParser, stdoutToMessages } from '../session/sessionWatcher.js'
 import type { SessionMessage } from '../session/types.js'
 import type { SyncMessage } from './protocol.js'
@@ -77,22 +76,16 @@ function parseFile(
   sessionId: string,
   scanBytes: number
 ): { messages: SessionMessage[]; clipped: boolean } {
-  if (readsWholeStore(mode)) {
-    // Not one file per session (Cursor / opencode). How it is read is left to the parser
-    const parser = newParser(mode)
-    if (isStoreParser(parser)) parser.reload(logPath, sessionId)
+  const parser = newParser(mode, logPath)
+  if (isStoreParser(parser)) {
+    parser.reload(logPath, sessionId)
     return { messages: parser.messages, clipped: false }
   }
 
   const { text, clipped } = readTail(logPath, scanBytes)
   if (mode === 'stdout') return { messages: stdoutToMessages(text), clipped }
-  return { messages: parseLines(text.split('\n'), mode), clipped }
-}
-
-function parseLines(lines: string[], mode: LogAdapter): SessionMessage[] {
-  const parser = newParser(mode)
-  if (!isStoreParser(parser)) parser.pushLines(lines)
-  return parser.messages
+  parser.pushLines(text.split('\n'))
+  return { messages: parser.messages, clipped }
 }
 
 export interface ConversationTail {

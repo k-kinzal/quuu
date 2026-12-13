@@ -294,7 +294,7 @@ The flip side: quitting Quuu does not stop the agents. To stop one, **cancel** t
 | `QUUU_CODEX_LOCKS_DIR` | Locks Codex writes for open threads (default: `~/.codex/thread-writer-locks`). A thread whose latest turn has ended is not treated as running |
 | `QUUU_CURSOR_CHATS_DIR` | Root of Cursor chats (default: `~/.cursor/chats`) |
 | `QUUU_CURSOR_AGENT_LOGS_DIR` | Cursor CLI logs used to match chats to running processes (default: `cursor-agent-logs-<uid>` in the system temp directory) |
-| `QUUU_GROK_SESSIONS_DIR` | Root of Grok sessions (default: `~/.grok/sessions`) |
+| `QUUU_GROK_SESSIONS_DIR` | Override both Grok session roots (defaults `~/.grok/agent-host/sessions` and `~/.grok/sessions`) |
 | `QUUU_COPILOT_SESSIONS_DIR` | Root of GitHub Copilot sessions (default: `~/.copilot/session-state`) |
 | `QUUU_AGY_DIR` | Everything the Antigravity CLI wrote (default: `~/.gemini/antigravity-cli`) |
 | `QUUU_PI_SESSIONS_DIR` | Root of Pi sessions (default: `~/.pi/agent/sessions`; also honors `PI_CODING_AGENT_DIR` and `PI_CODING_AGENT_SESSION_DIR`) |
@@ -679,7 +679,7 @@ provider implementations live in
 | Claude Code | `~/.claude/projects/<slug>/<id>.jsonl` | `--session-id` | `~/.claude/sessions/<pid>.json` (pid liveness also checked) |
 | Codex | `~/.codex/sessions/<date>/rollout-<id>.jsonl` | No | `~/.codex/thread-writer-locks/<id>.lock`, unless the rollout's latest turn has already ended (`task_complete` or `turn_aborted`) |
 | Cursor | `~/.cursor/chats/<md5(cwd)>/<id>/store.db` (SQLite) | `--resume` (created even for an unused ID) | CLI process when known, otherwise the newest update to the store, WAL or metadata |
-| Grok | `~/.grok/sessions/<percent-encoded cwd>/<id>/chat_history.jsonl` | `--session-id` | Last write to the chat history |
+| Grok | `~/.grok/agent-host/sessions/<id>/session.sqlite` or legacy `~/.grok/sessions/<percent-encoded cwd>/<id>/chat_history.jsonl` | `--session-id` | Last write to the database, nonempty WAL, or metadata for Grok 2. Last history write for legacy logs |
 | GitHub Copilot | `~/.copilot/session-state/<id>/events.jsonl` | No | `session.shutdown` ends a session until a later `session.resume` or `session.start`. Activity follows writes to the event log |
 | Antigravity | `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` | No (the CLI announces the conversation it opened on the first line of `--output-format stream-json`) | No marker → modification time |
 | Pi | `~/.pi/agent/sessions/--<encoded cwd>--/<timestamp>_<id>.jsonl` | `--session-id` (1.1+); resume with `--session` | No marker → modification time |
@@ -710,7 +710,7 @@ Session ingestion is owned by `main/session/index.ts` for the app's lifetime.
 It parses appended JSONL in bounded read/write batches, yields between batches,
 and stores messages and images in SQLite. Completed message bodies and image
 bytes leave parser memory after each batch; late tool results retrieve their calls
-from the index. Runtime stdout is a bounded snapshot; it never backfills a full console stream into SQLite. Changed Cursor stores
+from the index. Runtime stdout is a bounded snapshot; it never backfills a full console stream into SQLite. Changed Cursor and Grok 2 stores
 are re-read.
 Windows subscribe to the index and hold their own bounded page range. A first
 backfill or a log changed while the app was closed shows a tail preview first;

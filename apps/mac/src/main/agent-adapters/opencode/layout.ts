@@ -17,7 +17,6 @@ export const layout: AdapterLayout = {
    */
   logPathFor: (_cwd, sessionId) =>
     sessionId.length > 0 && opencodeSessionExists(sessionId) ? opencodeDbPath() : null,
-  wholeStore: true,
   oneStore: true,
   lastWrittenFor: (sessionId) => readOpencodeSession(sessionId)?.updatedMs ?? null
 }

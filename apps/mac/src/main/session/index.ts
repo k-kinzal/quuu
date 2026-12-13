@@ -170,8 +170,11 @@ export class SessionIndex extends EventEmitter {
   openPage(target: SessionReadTarget): SessionSnapshot {
     const saved = repo.getSessionIndex(this.db, sessionKey(target))
     const stamp = snapshotStamp(target.logPath)
-    // After an app restart, show new output immediately while the durable index catches up.
-    return saved && stamp !== '-|-' && saved.stamp !== stamp ? this.preview(target) : this.page(target)
+    // Only streams have a readable tail. Keep the last good page while a store reloads.
+    if (saved && stamp !== '-|-' && saved.stamp !== stamp && !readsWholeStore(target.mode, target.logPath)) {
+      return this.preview(target)
+    }
+    return this.page(target)
   }
 
   async ready(key: string): Promise<void> {
@@ -220,7 +223,8 @@ export class SessionIndex extends EventEmitter {
     let exists = false
     let more = false
     let title: string | null = null
-    if (!readsWholeStore(target.mode)) {
+    const parser = newParser(target.mode, target.logPath, sessionKey(target))
+    if (!isStoreParser(parser)) {
       let fd: number | undefined
       try {
         const size = statSync(target.logPath).size
@@ -235,8 +239,7 @@ export class SessionIndex extends EventEmitter {
         if (start > 0) { const newline = text.indexOf('\n'); text = newline < 0 ? '' : text.slice(newline + 1) }
         if (target.mode === 'stdout') messages = stdoutToMessages(text)
         else {
-          const parser = newParser(target.mode, sessionKey(target))
-          if (!isStoreParser(parser)) parser.pushLines(text.split('\n').slice(0, -1))
+          parser.pushLines(text.split('\n').slice(0, -1))
           messages = parser.messages
           title = parser.title
           this.saveImages(sessionKey(target), parser, messages)
@@ -316,10 +319,10 @@ export class SessionIndex extends EventEmitter {
     // A reader continues the pages it wrote. Once those were released, what it remembers is a tail with no beginning.
     const released = reader && reader.offset > 0 && repo.getSessionIndex(this.db, key)?.generation !== reader.generation
     if (!reader || released || target.mode === 'stdout' && isRuntimeOutput(target.logPath) || reader.inode !== stat.ino || reader.offset > stat.size ||
-        (reader.offset === stat.size && !readsWholeStore(target.mode))) {
+        (reader.offset === stat.size && !isStoreParser(reader.parser))) {
       const generation = randomUUID()
       const buffer = new IndexedMessages(ordinal => repo.readSessionMessages(this.db, key, generation, ordinal, 1)[0])
-      reader = { parser: newParser(target.mode, key, buffer), buffer, offset: 0, inode: stat.ino,
+      reader = { parser: newParser(target.mode, target.logPath, key, buffer), buffer, offset: 0, inode: stat.ino,
         decoder: new StringDecoder('utf8'), partial: '', generation }
     }
     this.readers.delete(key)

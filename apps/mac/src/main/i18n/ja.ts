@@ -119,7 +119,7 @@ export const ja: typeof en = {
     claude: 'Claude Code (~/.claude のセッションログ)',
     codex: 'Codex (~/.codex のセッションログ)',
     cursor: 'Cursor (~/.cursor/chats のセッションログ)',
-    grok: 'Grok (~/.grok/sessions のセッションログ)',
+    grok: 'Grok (~/.grok のセッションログ)',
     pi: 'Pi (~/.pi/agent/sessions のセッションログ)',
     dsh: 'DSH (~/.dsh/sessions のセッションログ)',
     copilot: 'GitHub Copilot (~/.copilot のセッションログ)',

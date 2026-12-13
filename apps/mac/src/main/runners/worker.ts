@@ -5,12 +5,11 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { adapterFor } from '../agent-adapters/registry.js'
-import { isStoreParser } from '../agent-adapters/types.js'
 import { killProcessGroup, readLogTail } from '../platform/runProcess.js'
 import { capturedLaunch } from '../platform/detachedLaunch.js'
 import { isOutputSnapshot } from '../platform/runOutput.js'
 import { outputSnapshot } from '../platform/boundedOutput.mjs'
-import { resolveLogPath } from '../session/logAdapters.js'
+import { readsWholeStore, resolveLogPath } from '../session/logAdapters.js'
 import { pinnedRequest } from './tls.js'
 import { configuredRunnerLabels } from './labels.js'
 import { atomicJson, executeJob, jobAuthDir, writeCredential } from './workerJob.js'
@@ -158,11 +157,13 @@ export class RunnerWorker {
     const spec = record.spec, dir = join(this.root, 'jobs', spec.id), stdout = join(dir, 'stdout.log')
     const adapter = adapterFor(spec.adapter)
     record.sessionId = adapter.sessionIdInStdout?.(stdout) ?? record.sessionId
-    if (!resolveLogPath(spec.adapter, spec.workspace.cwd, record.sessionId) && adapter.recoverSessionId) {
+    let path = resolveLogPath(spec.adapter, spec.workspace.cwd, record.sessionId)
+    if (!path && adapter.recoverSessionId) {
       record.sessionId = adapter.recoverSessionId({ cwd: spec.workspace.cwd, startedAtMs: record.startedAt,
         claimed: new Set(this.records().filter(other => other.spec.taskId !== spec.taskId).map(other => other.sessionId)) }) ?? record.sessionId
+      path = resolveLogPath(spec.adapter, spec.workspace.cwd, record.sessionId)
     }
-    const source = spec.adapter === 'stdout' || isStoreParser(adapter.createParser()) ? null : resolveLogPath(spec.adapter, spec.workspace.cwd, record.sessionId)
+    const source = path && spec.adapter !== 'stdout' && !readsWholeStore(spec.adapter, path) ? path : null
     const snapshot = isOutputSnapshot(stdout)
     const log = snapshot ? { data: outputSnapshot(stdout).toString('base64'), end: true } : readChunk(stdout, record.logOffset)
     const session = source ? readChunk(source, record.sessionOffset) : { data: '', end: true }

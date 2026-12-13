@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { layoutLastWrittenMs, withReal } from '../agent-adapters/files.js'
 import type { AdapterLayout } from '../agent-adapters/layout.js'
+import { isStoreParser } from '../agent-adapters/types.js'
 import { adapterFor } from '../agent-adapters/registry.js'
 import type { LogAdapter } from '../agents/cliAdapter.js'
 export type { AdapterLayout } from '../agent-adapters/layout.js'
@@ -31,8 +32,8 @@ export function readsExternalLog(adapter: LogAdapter): boolean {
  * The read path, the preview and the iPhone export all have to agree on this, so it is answered
  * in one place.
  */
-export function readsWholeStore(adapter: LogAdapter): boolean {
-  return layoutFor(adapter).wholeStore === true
+export function readsWholeStore(adapter: LogAdapter, logPath?: string): boolean {
+  return isStoreParser(adapterFor(adapter).createParser(undefined, undefined, logPath))
 }
 
 /** Does one file hold every session, so that a path alone does not name one? */
