@@ -236,6 +236,23 @@ CREATE TABLE IF NOT EXISTS task_review_snapshots (
 );
 
 /*
+ * Materialized PR entries from task_review_snapshots so PR lists and review watches never scan
+ * multi-megabyte file diff JSON blobs. Kept in sync lazily for legacy rows and eagerly on save.
+ */
+CREATE TABLE IF NOT EXISTS task_review_pull_requests (
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  ord INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  state TEXT NOT NULL,
+  pull_request TEXT NOT NULL,
+  PRIMARY KEY (task_id, ord)
+);
+CREATE TABLE IF NOT EXISTS task_review_pr_synced (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  updated_at TEXT NOT NULL
+);
+
+/*
  * The review as each run left it.
  *
  * task_review_snapshots is the task's **current** projection and is written over on every
@@ -362,6 +379,7 @@ CREATE TABLE IF NOT EXISTS sync_intents (
 const INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_tasks_status  ON tasks(status);
 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(archived);
 CREATE INDEX IF NOT EXISTS idx_tasks_seq ON tasks(seq);
 CREATE INDEX IF NOT EXISTS idx_tasks_project_seq ON tasks(project_id, seq);
 CREATE INDEX IF NOT EXISTS idx_tasks_queue   ON tasks(status, priority, seq);
@@ -372,7 +390,12 @@ CREATE INDEX IF NOT EXISTS idx_task_rules_project ON task_rules(project_id);
 CREATE INDEX IF NOT EXISTS idx_runs_task   ON runs(task_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS idx_runs_agent  ON runs(agent_id, status);
+CREATE INDEX IF NOT EXISTS idx_runs_user_session ON runs(source, session_id);
+CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs(started_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_runs_external ON runs(external_key) WHERE external_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_review_prs_state ON task_review_pull_requests(state, task_id);
+CREATE INDEX IF NOT EXISTS idx_review_prs_task_url ON task_review_pull_requests(task_id, url);
 
 CREATE INDEX IF NOT EXISTS idx_review_history_task ON task_review_history(task_id, recorded_at DESC);
 CREATE INDEX IF NOT EXISTS idx_report_history_task ON report_history(task_id, generated_at DESC) WHERE task_id IS NOT NULL;
@@ -389,6 +412,8 @@ export function openDatabase(path: string = dbPath()): Db {
   db.exec('PRAGMA journal_mode = WAL')
   db.exec('PRAGMA foreign_keys = ON')
   db.exec('PRAGMA busy_timeout = 5000')
+  // Keep hot metadata tables resident when the session archive grows to gigabytes.
+  if (path !== ':memory:') db.exec('PRAGMA cache_size = -32768')
   db.exec(SCHEMA)
   migrate(db)
   db.exec(INDEXES)
@@ -402,7 +427,7 @@ export function openDatabase(path: string = dbPath()): Db {
  */
 function migrate(db: Db): void {
   const current = getSchemaVersion(db)
-  const target = 43
+  const target = 44
   if (current >= target) return
 
   // v1 -> v2: let the composer pick an agent for this one run.
@@ -814,6 +839,22 @@ function migrate(db: Db): void {
     '$.reaction', CASE json_extract(data, '$.status') WHEN 'accepted' THEN 'approve' WHEN 'dismissed' THEN 'dismiss' ELSE NULL END,
     '$.status', CASE json_extract(data, '$.status') WHEN 'dismissed' THEN 'pending' ELSE json_extract(data, '$.status') END)
     WHERE json_type(data, '$.reaction') IS NULL`)
+
+  // v44: materialize PR summaries outside multi-megabyte review snapshot blobs (backfilled lazily per task).
+  if (current < 44) db.exec(`
+    CREATE TABLE IF NOT EXISTS task_review_pull_requests (
+      task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      ord INTEGER NOT NULL,
+      url TEXT NOT NULL,
+      state TEXT NOT NULL,
+      pull_request TEXT NOT NULL,
+      PRIMARY KEY (task_id, ord)
+    );
+    CREATE TABLE IF NOT EXISTS task_review_pr_synced (
+      task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+      updated_at TEXT NOT NULL
+    );
+  `)
 
   setSchemaVersion(db, target)
 }

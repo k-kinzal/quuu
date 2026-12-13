@@ -305,9 +305,9 @@ export class QuuuApp extends EventEmitter {
       // If discovery is still in flight at the minute boundary, catch up on the next tick.
       if (!recentOnly) fullSyncDue = true
       if (this.stopped || this.importing || !this.settings.getSettings().importExternalSessions) return
-      const changes = this.importChanges.take()
+      const changes = this.importChanges.takeScopes()
       if (!fullSyncDue && !changes.size) return
-      const recent = fullSyncDue ? undefined : { adapters: changes, since: new Date(Date.now() - IMPORT_SYNC_MS) }
+      const recent = fullSyncDue ? undefined : { changedByAdapter: changes, since: new Date(Date.now() - IMPORT_SYNC_MS) }
       fullSyncDue = false
       this.importing = true
       const settings = this.settings.getSettings()
@@ -407,7 +407,7 @@ export class QuuuApp extends EventEmitter {
 
   snapshot(): AppSnapshot {
     const tasks = repo.listTasks(this.db, false, false)
-    const runs = repo.listLatestRunPerTask(this.db).filter(run => !repo.isAssistantCheck(this.db, run.taskId))
+    const runs = repo.listLatestRunPerTask(this.db, false)
     const agents = repo.listAgents(this.db)
     return {
       ...sessionOptions(tasks, runs, agents),

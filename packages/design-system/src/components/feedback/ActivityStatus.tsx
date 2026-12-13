@@ -19,6 +19,8 @@ const Root = styled('div')(({ theme }) => ({
   display: 'flex', alignItems: 'center', gap: theme.spacing(2),
   width: 'fit-content', maxWidth: '100%', minHeight: theme.density.row.md,
   boxSizing: 'border-box', padding: `${theme.spacing(1)} 0`,
+  // Isolate the shimmering label's paint invalidations from the surrounding conversation tree.
+  contain: 'layout style paint',
   ...theme.typography.body2,
   fontWeight: theme.typography.fontWeightMedium,
   '&::before': {
@@ -37,6 +39,7 @@ const Label = styled('span')(({ theme }) => ({
     animation: `${shimmer} 2400ms ease-in-out infinite`,
     // A layer of its own. The sweep repaints every frame, and the label sits at the foot
     // of a conversation that may be enormous; it must never drag that repaint along.
+    contain: 'layout style paint',
     willChange: 'transform'
   },
   '@media (prefers-reduced-motion: reduce), (forced-colors: active)': {

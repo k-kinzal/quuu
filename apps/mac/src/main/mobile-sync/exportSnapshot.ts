@@ -147,6 +147,7 @@ export class SyncExporter {
       tasks,
       projects,
       runCounts,
+      latestRuns,
       detailHash,
       schedulerRunning
     )
@@ -202,10 +203,10 @@ export class SyncExporter {
     tasks: Task[],
     projects: Project[],
     runCounts: Map<string, number>,
+    latest: Map<string, Run>,
     detailHash: Map<string, string>,
     schedulerRunning: boolean
   ): SyncSnapshot {
-    const latest = new Map(repo.listLatestRunPerTask(this.db).map((r) => [r.taskId, r]))
 
     /*
      * Done goes most recently done first, the order the Mac's done band shows. The iPhone keeps the

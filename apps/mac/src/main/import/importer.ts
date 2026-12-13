@@ -13,8 +13,9 @@ import type { Db } from '../db/database.js'
 import * as repo from '../db/repo.js'
 import { lastWrittenMs, resolveLogPath, sharesOneStore } from '../session/logAdapters.js'
 import { nowIso, truncate } from '../util.js'
-import type { ExternalSession } from './adapters.js'
+import type { CachedExternalRead, ExternalSession } from './adapters.js'
 import { discoverSessions, discoverSessionsInBackground } from './adapters.js'
+import type { ChangedScope } from './changes.js'
 import type { DiscoverOptions } from '../agent-adapters/external.js'
 import type { LivenessProbe } from './liveness.js'
 import { probeLiveSessions } from './liveness.js'
@@ -73,13 +74,15 @@ export class SessionImporter {
    * from then on the directory is matched before the question is asked.
    */
   private machineWorkspaces = new Set<string>()
+  /** Parsed session headers keyed by log path and file stamp so unchanged logs are not re-parsed every minute. */
+  private readCache = new Map<string, CachedExternalRead>()
 
   constructor(private db: Db) { }
 
   sync(settings: AppSettings, now = Date.now()): ImportResult {
     let skipped = 0
     const sessions = settings.importExternalSessions
-      ? discoverSessions({ ...this.options(settings, now), onProgram: () => skipped++ })
+      ? discoverSessions({ ...this.options(settings, now), readCache: this.readCache, onProgram: () => skipped++ })
       : []
     return this.apply(sessions, settings, now, skipped)
   }
@@ -88,14 +91,18 @@ export class SessionImporter {
     settings: AppSettings,
     active: () => boolean,
     beforeApply: () => void = () => {},
-    recent?: { adapters: ReadonlySet<LogAdapter>; since: Date }
+    recent?: { adapters?: ReadonlySet<LogAdapter>; changedByAdapter?: ReadonlyMap<LogAdapter, ChangedScope>; since: Date }
   ): Promise<ImportResult | null> {
     if (!settings.importExternalSessions) return null
     let skipped = 0
     const options = this.options(settings, Date.now())
     if (recent && (!options.since || recent.since > options.since)) options.since = recent.since
     const sessions = await discoverSessionsInBackground({
-      ...options, adapters: recent?.adapters, onProgram: () => skipped++
+      ...options,
+      adapters: recent?.adapters,
+      changedByAdapter: recent?.changedByAdapter,
+      readCache: this.readCache,
+      onProgram: () => skipped++
     }, active)
     // Shutdown may already have closed the database while discovery yielded.
     if (!active()) return null

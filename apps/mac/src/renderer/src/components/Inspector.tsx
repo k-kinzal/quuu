@@ -17,7 +17,7 @@ import {
   useMenu,
   type MenuItemSpec
 } from '@design-system/react'
-import { useEffect, useMemo, useState, type MouseEvent } from 'react'
+import { useMemo, type MouseEvent } from 'react'
 import type { Project } from '../../../api/schemas/projects.js'
 import type { DependsMode, Task, TaskDependency } from '../../../api/schemas/tasks.js'
 import { t } from '../model/i18n/index.js'
@@ -31,6 +31,7 @@ import { startNewTask } from '../interaction/taskLink.js'
 import { blockingTasks, projectIssues, projectMap, sortTasks, targetLabel, taskMap, taskTargetLabel, wouldCycleWith } from '../model/derive.js'
 import { homeRelative, relativeTime } from '../model/format.js'
 import { holdsSlot } from '../model/taskStatus.js'
+import { useClockText } from '../interaction/useClockText.js'
 import { useTaskReport } from '../interaction/useTaskReport.js'
 import { useStore } from '../state/store.js'
 import { StatusDot } from '../ui/StatusDot.js'
@@ -61,6 +62,12 @@ function projectPathItems(projectId: string, path: string): MenuItemSpec[] {
 const CANDIDATES_OWN = 12
 const CANDIDATES_OTHER = 5
 
+/** Relative timestamp that only updates when its rendered label changes, sharing the app clock. */
+function RelativeTimeText({ iso }: { iso: string }): JSX.Element {
+  const label = useClockText((now) => relativeTime(iso, now))
+  return <>{label}</>
+}
+
 /**
  * The pane that takes everything but the lead role (rule B).
  * Attributes are for checking, so lay them out at a density that scans without reading.
@@ -88,7 +95,6 @@ export function Inspector({
   const settings = useStore((s) => s.settings)
   const { report, generating: reportWriting, generate: writeReport } = useTaskReport(task.id, true)
 
-  const [now, setNow] = useState(() => Date.now())
   /*
    * Offered while the feature is on for this project, and kept visible afterwards whenever a
    * report exists — a row that disappears takes the only route back to what was written with it.
@@ -224,12 +230,7 @@ export function Inspector({
     }
   ]
 
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [])
-
-  const agentNames = new Map((snapshot?.agents ?? []).map((a) => [a.id, a.name]))
+  const agentNames = useMemo(() => new Map((snapshot?.agents ?? []).map((a) => [a.id, a.name])), [snapshot?.agents])
   // Where the latest run actually was. Absent until something has run (`runs` is newest first)
   const workingDir = runs[0]?.cwd ?? null
   const override = task.agentOverrideId
@@ -414,12 +415,12 @@ export function Inspector({
             )}
 
             <dt>{t('inspector.updated')}</dt>
-            <dd>{relativeTime(task.updatedAt, now)}</dd>
+            <dd><RelativeTimeText iso={task.updatedAt} /></dd>
 
             {task.doneAt && (
               <>
                 <dt>{t('inspector.done')}</dt>
-                <dd>{relativeTime(task.doneAt, now)}</dd>
+                <dd><RelativeTimeText iso={task.doneAt} /></dd>
               </>
             )}
           </DescriptionList>
@@ -521,7 +522,6 @@ export function Inspector({
             runs={runs}
             agentNames={agentNames}
             selectedRunId={selectedRunId}
-            now={now}
             onSelect={(runId) => void selectRun(runId)}
             onCancel={(runId) => {
               void window.quuu.runs.cancel(runId).then(() => refreshRuns(task.id))

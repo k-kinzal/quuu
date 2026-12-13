@@ -62,7 +62,7 @@ function wire(instance: QuuuApp): void {
       const snapshot: AppSnapshot = instance.snapshot()
       if (!showingHost()) broadcast(EVENTS.snapshot, snapshot)
       // Reflect additions/removals in "Go › Projects" (rebuild only when the list changed)
-      refreshMenuIfProjectsChanged(quuu?.snapshot().projects ?? [])
+      refreshMenuIfProjectsChanged(snapshot.projects)
     }, 80)
   }
 
@@ -193,7 +193,7 @@ if (!app.requestSingleInstanceLock()) {
     if (telemetryActive()) reportLaunch(quuu)
 
     // Built after bootstrap so "Go › Projects" can be populated
-    refreshMenuIfProjectsChanged(quuu?.snapshot().projects ?? [])
+    refreshMenuIfProjectsChanged(quuu?.projects?.listProjects() ?? quuu?.snapshot().projects ?? [])
     started = true
     showWindow()
     if (pendingNotification) {

@@ -21,17 +21,18 @@ export function useSampledAnimations(target: RefObject<HTMLElement | null>, step
     if (!element || typeof element.getAnimations !== 'function') return
     let origins = new WeakMap<Animation, number>()
     let animations: Animation[] = []
-    let read = -Infinity
+    let needsRefresh = true
     let resumed = 0
     let timer: number | null = null
+    const refresh = (): void => { needsRefresh = true }
     const step = (): void => {
       const now = performance.now()
       const elapsed = now - resumed
-      // Asking for the animations flushes style, so ask about once a second rather than every
-      // step; that is often enough to notice a media query dropping and recreating them.
-      if (now - read >= 1000) {
+      // Asking for the animations flushes style, so only query on mount/resume, media-query changes,
+      // or when a held animation was dropped rather than forcing a style flush every second.
+      if (needsRefresh || animations.length === 0 || animations.some(a => a.playState === 'idle')) {
         animations = element.getAnimations({ subtree: true })
-        read = now
+        needsRefresh = false
       }
       for (const animation of animations) {
         let origin = origins.get(animation)
@@ -46,7 +47,7 @@ export function useSampledAnimations(target: RefObject<HTMLElement | null>, step
     const run = (): void => {
       if (timer !== null) return
       origins = new WeakMap()
-      read = -Infinity
+      needsRefresh = true
       resumed = performance.now()
       step()
       timer = window.setInterval(step, stepMs)
@@ -56,12 +57,17 @@ export function useSampledAnimations(target: RefObject<HTMLElement | null>, step
       window.clearInterval(timer)
       timer = null
     }
+    const queries = typeof window.matchMedia === 'function'
+      ? [window.matchMedia('(prefers-reduced-motion: reduce)'), window.matchMedia('(forced-colors: active)')]
+      : []
+    for (const query of queries) query.addEventListener?.('change', refresh)
     const sync = (): void => { if (document.hidden) halt(); else run() }
     sync()
     document.addEventListener('visibilitychange', sync)
     return () => {
       halt()
       document.removeEventListener('visibilitychange', sync)
+      for (const query of queries) query.removeEventListener?.('change', refresh)
     }
   }, [target, stepMs])
 }

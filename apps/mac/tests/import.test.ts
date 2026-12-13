@@ -1337,6 +1337,45 @@ describe('liveness checks for running sessions', () => {
     expect(new SessionImporter(db).refreshRunning()).toBe(0)
     expect(repo.getTask(db, task.id)?.status).toBe('running')
   })
+
+  it('imports targeted watcher paths incrementally and updates cached reads when a log grows', async () => {
+    const db = memoryDb()
+    const importer = new SessionImporter(db)
+    const sessionId = 'cccccccc-1111-2222-3333-444444444444'
+    const projectDir = join(claudeDir, '-work')
+    mkdirSync(projectDir, { recursive: true })
+    const logPath = join(projectDir, `${sessionId}.jsonl`)
+    writeFileSync(logPath, line({ type: 'user', uuid: 'u1', sessionId, cwd: work, message: {} }))
+
+    const first = await importer.syncInBackground(
+      settings,
+      () => true,
+      () => {},
+      { changedByAdapter: new Map([['claude', new Set([`-work/${sessionId}.jsonl`])]]), since: new Date(Date.now() - 60_000) }
+    )
+    expect(first?.createdTasks).toBe(1)
+    expect(repo.listTasks(db)[0].title).toMatch(/^claude session /)
+
+    // Unchanged log hits the read cache without duplicating or altering tasks.
+    const repeat = importer.sync(settings)
+    expect(repeat.createdTasks).toBe(0)
+    expect(repeat.updated).toBe(0)
+
+    // Once the file grows with an ai-title, the cache invalidates and updates the title.
+    writeFileSync(
+      logPath,
+      line({ type: 'user', uuid: 'u1', sessionId, cwd: work, message: {} }) +
+      line({ type: 'ai-title', sessionId, aiTitle: 'Updated after incremental write' })
+    )
+    const second = await importer.syncInBackground(
+      settings,
+      () => true,
+      () => {},
+      { changedByAdapter: new Map([['claude', new Set([`-work/${sessionId}.jsonl`])]]), since: new Date(Date.now() - 60_000) }
+    )
+    expect(second?.updated).toBe(1)
+    expect(repo.listTasks(db)[0].title).toBe('Updated after incremental write')
+  })
 })
 
 describe('parsing Codex logs', () => {

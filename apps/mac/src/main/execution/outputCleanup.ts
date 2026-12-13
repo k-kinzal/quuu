@@ -13,23 +13,28 @@ import { sessionReadTarget, type SessionReadTarget } from '../session/sessionAtt
 import type { Run } from './types.js'
 
 const ACTIVE = new Set(['queued', 'starting', 'running', 'generating'])
+const REPORT_ORPHAN_SWEEP_MS = 5 * 60_000
 
 /** Receipts live only until their owner has settled and its conversation has been captured. */
 export class OutputCleanup {
   private stopped = false
   private work: Promise<void> | null = null
   private timer: NodeJS.Timeout | null = null
+  private nextReportWalkAt = 0
   constructor(private db: Db, private sessions: SessionIndex, private root = userDataDir()) {}
 
   start(): void {
-    void this.sweep()
-    this.timer = setInterval(() => { void this.sweep() }, 5000)
+    void this.sweep(true)
+    this.timer = setInterval(() => {
+      const walkReports = Date.now() >= this.nextReportWalkAt
+      void this.sweep(walkReports)
+    }, 5000)
     this.timer.unref()
   }
   stop(): void { this.stopped = true; if (this.timer) clearInterval(this.timer) }
-  sweep(): Promise<void> {
+  sweep(walkReports = true): Promise<void> {
     if (this.stopped) return Promise.resolve()
-    this.work ??= this.collect().catch(error => {
+    this.work ??= this.collect(walkReports).catch(error => {
       if (!this.stopped) console.warn('Cannot collect execution output', error)
     }).finally(() => { this.work = null })
     return this.work
@@ -47,11 +52,21 @@ export class OutputCleanup {
     if (!this.stopped) removeRuntimeOutput(path, this.root)
   }
 
-  private async collect(): Promise<void> {
+  private async collect(walkReports: boolean): Promise<void> {
     await yieldToApp()
     if (this.stopped) return
     const reports = new Map(repo.listOutputReports(this.db).map(row => [resolve(row.logPath), row]))
-    for (const path of new Set([...outputFiles(join(this.root, 'logs')), ...outputFiles(join(this.root, 'reports'))])) {
+    const candidates = new Set<string>(outputFiles(join(this.root, 'logs')))
+    if (walkReports) {
+      for (const path of outputFiles(join(this.root, 'reports'))) candidates.add(path)
+      this.nextReportWalkAt = Date.now() + REPORT_ORPHAN_SWEEP_MS
+    } else {
+      // Between full orphan walks, still check every report whose log path is recorded in the DB.
+      for (const logPath of reports.keys()) {
+        if (hasReceiptFiles(logPath)) candidates.add(logPath)
+      }
+    }
+    for (const path of candidates) {
       if (this.stopped) return
       try {
         const id = basename(path, '.log')
@@ -118,7 +133,15 @@ function* outputFiles(root: string): Generator<string> {
   }
 }
 
+function receiptSiblings(path: string): string[] {
+  const exit = path.replace(/\.log$/, '.exit')
+  return [path, `${path}.tmp`, exit, `${exit}.pid`]
+}
+
+function hasReceiptFiles(path: string): boolean {
+  return receiptSiblings(path).some(existsSync)
+}
+
 function receiptModifiedAt(path: string): number {
-  return Math.max(...[path, path + '.tmp', path.replace(/\.log$/, '.exit'), path.replace(/\.log$/, '.exit.pid')]
-    .filter(existsSync).map(file => statSync(file).mtimeMs))
+  return Math.max(...receiptSiblings(path).filter(existsSync).map(file => statSync(file).mtimeMs))
 }

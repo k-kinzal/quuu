@@ -283,18 +283,48 @@ export function getReviewSnapshot(db: Db, taskId: string): { updatedAt: string; 
   return row ? { updatedAt: s(row.updated_at), snapshot: JSON.parse(s(row.snapshot)) as ReviewSnapshot } : null
 }
 
+/** Keep the tiny PR summary table aligned with any review snapshots whose version moved. */
+function syncStaleReviewPullRequests(db: Db, whereClause: string, params: string[]): void {
+  const stale = db.prepare(`
+    SELECT s.task_id, s.updated_at
+      FROM tasks t
+      JOIN task_review_snapshots s ON s.task_id = t.id
+      LEFT JOIN task_review_pr_synced m ON m.task_id = s.task_id
+     WHERE ${whereClause}
+       AND (m.updated_at IS NULL OR m.updated_at <> s.updated_at)`).all(...params) as Row[]
+  if (stale.length === 0) return
+  inTransaction(db, () => {
+    const clear = db.prepare('DELETE FROM task_review_pull_requests WHERE task_id = ?')
+    const populate = db.prepare(`
+      INSERT INTO task_review_pull_requests (task_id, ord, url, state, pull_request)
+      SELECT s.task_id, CAST(pr.key AS INTEGER),
+             COALESCE(json_extract(pr.value, '$.url'), ''),
+             COALESCE(json_extract(pr.value, '$.state'), 'open'),
+             pr.value
+        FROM task_review_snapshots s, json_each(s.snapshot, '$.pullRequests') pr
+       WHERE s.task_id = ?`)
+    const mark = db.prepare('INSERT OR REPLACE INTO task_review_pr_synced (task_id, updated_at) VALUES (?, ?)')
+    for (const row of stale) {
+      const taskId = s(row.task_id)
+      clear.run(taskId)
+      populate.run(taskId)
+      mark.run(taskId, s(row.updated_at))
+    }
+  })
+}
+
 /**
  * The Pull Requests kept in the reviews of a project's tasks, one row per task and Pull Request.
- * SQLite picks them out of the saved JSON, so the file trees beside them are never parsed here.
+ * Reads the small materialized PR index instead of scanning multi-megabyte snapshot diffs.
  */
 export function listProjectPullRequests(db: Db, projectId: string): Array<{ taskId: string; title: string; pullRequest: string }> {
+  syncStaleReviewPullRequests(db, 't.project_id = ? AND t.archived = 0', [projectId])
   const rows = db.prepare(`
-    SELECT t.id AS task_id, t.title AS title, pr.value AS pull_request
+    SELECT t.id AS task_id, t.title AS title, pr.pull_request AS pull_request
       FROM tasks t
-      JOIN task_review_snapshots s ON s.task_id = t.id,
-           json_each(s.snapshot, '$.pullRequests') AS pr
+      JOIN task_review_pull_requests pr ON pr.task_id = t.id
      WHERE t.project_id = ? AND t.archived = 0
-     ORDER BY t.seq`).all(projectId) as Row[]
+     ORDER BY t.seq, pr.ord`).all(projectId) as Row[]
   return rows.map(row => ({ taskId: s(row.task_id), title: s(row.title), pullRequest: s(row.pull_request) }))
 }
 
@@ -303,22 +333,34 @@ export function saveReviewSnapshot(db: Db, taskId: string, snapshot: ReviewSnaps
   // even then (or if the wall clock moves backwards), so no saved update is missed by a reader.
   const previous = Date.parse(reviewSnapshotVersion(db, taskId) ?? '')
   const updatedAt = new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString()
-  db.prepare('INSERT OR REPLACE INTO task_review_snapshots (task_id, updated_at, snapshot) VALUES (?, ?, ?)')
-    .run(taskId, updatedAt, JSON.stringify(snapshot))
+  inTransaction(db, () => {
+    db.prepare('INSERT OR REPLACE INTO task_review_snapshots (task_id, updated_at, snapshot) VALUES (?, ?, ?)')
+      .run(taskId, updatedAt, JSON.stringify(snapshot))
+    db.prepare('DELETE FROM task_review_pull_requests WHERE task_id = ?').run(taskId)
+    const insert = db.prepare(
+      'INSERT INTO task_review_pull_requests (task_id, ord, url, state, pull_request) VALUES (?, ?, ?, ?, ?)'
+    )
+    const prs = Array.isArray(snapshot.pullRequests) ? snapshot.pullRequests : []
+    prs.forEach((pr, index) => {
+      insert.run(taskId, index, typeof pr.url === 'string' ? pr.url : '', pr.state ?? 'open', JSON.stringify(pr))
+    })
+    db.prepare('INSERT OR REPLACE INTO task_review_pr_synced (task_id, updated_at) VALUES (?, ?)')
+      .run(taskId, updatedAt)
+  })
 }
 
 /** Review tasks with an open or not-yet-observed PR, without loading their file trees. */
 export function listReviewPullRequestTasks(db: Db): string[] {
+  syncStaleReviewPullRequests(db, "t.status = 'review' AND t.archived = 0", [])
   const rows = db.prepare(`
     SELECT t.id FROM tasks t
-      LEFT JOIN task_review_snapshots s ON s.task_id = t.id
      WHERE t.status = 'review' AND t.archived = 0 AND (
-       EXISTS (SELECT 1 FROM json_each(s.snapshot, '$.pullRequests') pr
-                WHERE COALESCE(json_extract(pr.value, '$.state'), 'open') = 'open')
+       EXISTS (SELECT 1 FROM task_review_pull_requests pr
+                WHERE pr.task_id = t.id AND pr.state = 'open')
        OR EXISTS (SELECT 1 FROM task_review_evidence e
                    WHERE e.task_id = t.id AND e.kind = 'pull-request'
-                     AND NOT EXISTS (SELECT 1 FROM json_each(s.snapshot, '$.pullRequests') pr
-                                      WHERE json_extract(pr.value, '$.url') = e.value))
+                     AND NOT EXISTS (SELECT 1 FROM task_review_pull_requests pr
+                                      WHERE pr.task_id = t.id AND pr.url = e.value))
      )
      ORDER BY t.seq`).all() as Row[]
   return rows.map(row => s(row.id))
@@ -1930,13 +1972,15 @@ export function listActiveRuns(db: Db): Run[] {
 }
 
 /** The latest run per task. Goes into the snapshot's `runs`. */
-export function listLatestRunPerTask(db: Db): Run[] {
+export function listLatestRunPerTask(db: Db, includeInternal = true): Run[] {
+  const filter = includeInternal ? '' : 'WHERE NOT EXISTS (SELECT 1 FROM assistant_checks c WHERE c.task_id = r.task_id)'
   return (
     db
       .prepare(
         `SELECT r.* FROM runs r
          JOIN (SELECT task_id, MAX(started_at) AS m FROM runs GROUP BY task_id) x
-           ON x.task_id = r.task_id AND x.m = r.started_at`
+           ON x.task_id = r.task_id AND x.m = r.started_at
+         ${filter}`
       )
       .all() as Row[]
   ).map(toRun)

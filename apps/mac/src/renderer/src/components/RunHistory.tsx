@@ -15,6 +15,7 @@ import { copyItem, group, selectionItems } from '../interaction/contextMenu.js'
 import { moveWithinList, rowActivation } from '../interaction/focus.js'
 import { contextMenu } from '../interaction/menu.js'
 import { openWithItems } from '../interaction/openWith.js'
+import { useClockText } from '../interaction/useClockText.js'
 import { clockTime, duration, formatArgs, shortSession } from '../model/format.js'
 import { t } from '../model/i18n/index.js'
 import { RUN_ERROR_KIND_LABEL, RUN_STATUS_LABEL } from '../model/labels.js'
@@ -26,9 +27,17 @@ interface Props {
   runs: Run[]
   agentNames: Map<string, string>
   selectedRunId: string | null
-  now: number
+  now?: number
   onSelect(runId: string): void
   onCancel(runId: string): void
+}
+
+function RunDurationText({ run, fixedNow }: { run: Run; fixedNow?: number }): JSX.Element {
+  const label = useClockText(
+    (now) => duration(run.startedAt, run.endedAt, fixedNow ?? now),
+    fixedNow === undefined && run.endedAt === null
+  )
+  return <RunDuration>{label}</RunDuration>
 }
 
 /**
@@ -109,7 +118,7 @@ export function RunHistory({
               <RunResult color={runStatusColor(theme, run.status)}>
                 {RUN_STATUS_LABEL[run.status]}
               </RunResult>
-              <RunDuration>{duration(run.startedAt, run.endedAt, now)}</RunDuration>
+              <RunDurationText run={run} fixedNow={now} />
             </RunRow>
 
             {chain.length > 1 && <RunChain>{t('runHistory.chain', {

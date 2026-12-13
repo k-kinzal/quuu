@@ -17,6 +17,7 @@ const Root = styled('span', { shouldForwardProp: blockProps('size') })<{ size?: 
   ({ theme, size }) => ({
     position: 'relative', display: 'block', flexShrink: 0,
     width: size ?? theme.iconSize.sm, height: size ?? theme.iconSize.sm,
+    contain: 'strict',
     fill: 'currentColor',
     '@media (prefers-reduced-motion: reduce), (forced-colors: active)': {
       '& > svg': { animation: 'none', opacity: 0.75 }
@@ -32,6 +33,8 @@ const Root = styled('span', { shouldForwardProp: blockProps('size') })<{ size?: 
 const Dot = styled('svg', { shouldForwardProp: blockProps('index') })<{ index: number }>(
   ({ index }) => ({
     position: 'absolute', inset: 0, display: 'block', width: '100%', height: '100%',
+    contain: 'strict',
+    willChange: 'opacity',
     opacity: 0.65,
     animation: `${breathe} ${PERIOD_MS}ms ease-in-out infinite`,
     // Start with a complete wave so mounting never flashes all dots together.

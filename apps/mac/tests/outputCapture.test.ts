@@ -178,3 +178,27 @@ it('releases partial snapshots and exit receipts after their owner has settled',
   expect([path + '.tmp', exit, exit + '.pid'].some(existsSync)).toBe(false)
   cleanup.stop(); index.stop(); await index.settled(); db.close()
 })
+
+it('collects settled report receipts during lightweight sweeps without walking unrelated report folders', async () => {
+  const db = memoryDb(), index = new SessionIndex(db), cleanup = new OutputCleanup(db, index)
+  const agent = makeAgent(db, { name: 'stdout', logAdapter: 'stdout' })
+  const project = makeProject(db, { name: 'project', targetId: agent, path: root })
+  const task = makeTask(db, project, 'reported task')
+  const reportDir = join(root, 'reports', task)
+  mkdirSync(reportDir, { recursive: true })
+  const log = join(reportDir, 'rpt_done.log')
+  const exit = join(reportDir, 'rpt_done.exit')
+  writeFileSync(log, 'report output\n')
+  writeFileSync(exit, '0')
+  repo.saveTaskReport(db, {
+    taskId: task, status: 'ready', cwd: root, revision: 'rev1', path: join(reportDir, 'rpt_done.html'),
+    pending: '', logPath: log, exitPath: exit, error: '', pid: null,
+    startedAt: new Date().toISOString(), endedAt: new Date().toISOString(),
+    conversation: { adapter: 'stdout', sessionId: 'ses_rpt', input: 'write report' }
+  })
+
+  await cleanup.sweep(false)
+  expect(existsSync(log)).toBe(false)
+  expect(existsSync(exit)).toBe(false)
+  cleanup.stop(); index.stop(); await index.settled(); db.close()
+})

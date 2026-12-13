@@ -100,17 +100,64 @@ export function firstLine(text: string): string | null {
 }
 
 export interface ExternalFile { path: string; mtimeMs: number; sessionId?: string }
-export interface DiscoverOptions { since: Date | null; limit: number }
+export interface DiscoverOptions {
+  since: Date | null
+  limit: number
+  /** Relative paths reported by a filesystem watcher; lets incremental scans avoid walking the whole tree. */
+  changedPaths?: ReadonlySet<string>
+}
 export interface ExternalLogs {
   files(options: DiscoverOptions): ExternalFile[]
   read(file: ExternalFile): ExternalSession | null
 }
+
+function candidatePaths(root: string, changedPaths: ReadonlySet<string>, depth?: number, leaf?: string): string[] {
+  const out = new Set<string>()
+  for (const raw of changedPaths) {
+    const parts = raw.split(/[\\/]/).filter(Boolean)
+    if (parts.length === 0) continue
+    if (leaf !== undefined) {
+      const targetDepth = depth ?? 0
+      if (parts.length >= targetDepth) {
+        out.add(join(root, ...parts.slice(0, targetDepth), leaf))
+      } else {
+        const prefix = join(root, ...parts)
+        for (const dir of dirsAtDepth(prefix, targetDepth - parts.length)) out.add(join(dir, leaf))
+      }
+      continue
+    }
+    const maxDepth = depth ?? 6
+    const full = join(root, ...parts)
+    if (parts.length - 1 <= maxDepth && parts[parts.length - 1].endsWith('.jsonl')) {
+      out.add(full)
+      continue
+    }
+    if (parts.length <= maxDepth) {
+      try {
+        if (statSync(full).isDirectory()) {
+          const found: string[] = []
+          walk(full, found, maxDepth - parts.length)
+          for (const item of found) out.add(item)
+        }
+      } catch {
+        // The path may have been removed after the watcher event fired.
+      }
+    }
+  }
+  return [...out]
+}
+
 export function discoverFiles(layout: AdapterLayout, options: DiscoverOptions, depth?: number, leaf?: string): ExternalFile[] {
   const root = layout.root()
   if (!existsSync(root)) return []
-  const paths: string[] = []
-  if (leaf === undefined) walk(root, paths, depth)
-  else for (const dir of dirsAtDepth(root, depth ?? 0)) paths.push(join(dir, leaf))
+  let paths: string[]
+  if (options.changedPaths) {
+    paths = candidatePaths(root, options.changedPaths, depth, leaf)
+  } else {
+    paths = []
+    if (leaf === undefined) walk(root, paths, depth)
+    else for (const dir of dirsAtDepth(root, depth ?? 0)) paths.push(join(dir, leaf))
+  }
   return paths.flatMap(path => {
     try {
       const stat = statSync(path)

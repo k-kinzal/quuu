@@ -16,11 +16,11 @@ const Field = styled('div')(({ theme }) => ({
   overflow: 'hidden',
   pointerEvents: 'none',
   userSelect: 'none',
-  // A single transparent composite covers opaque panes and glass equally.
+  // Keep opacity on each light instead of the container: group opacity over 5 full-viewport
+  // animated children forces a full-window offscreen render pass on every compositor frame.
   // Keeping it outside layout transitions avoids snapshots of the decoration.
   zIndex: theme.zIndex.tooltip + 1,
-  isolation: 'isolate',
-  opacity: ambientGradient.opacity,
+  contain: 'strict',
   '&[data-paused] > div': { animationPlayState: 'paused' },
   '@media (prefers-reduced-motion: reduce), (forced-colors: active)': {
     display: 'none',
@@ -37,6 +37,9 @@ const Light = styled('div', { shouldForwardProp: blockProps('color', 'index') })
   height: '120%',
   left: ['-40%', '15%', '-25%', '20%', '-5%'][index],
   top: ['-45%', '-35%', '5%', '10%', '-10%'][index],
+  opacity: ambientGradient.opacity,
+  contain: 'strict',
+  willChange: 'transform',
   // Soft radial stops need no full-window blur or per-frame paint work.
   background: `radial-gradient(ellipse closest-side, ${color} 0%, ${alpha(color, 0.7)} 25%, ${alpha(color, 0.2)} 65%, ${alpha(color, 0)} 100%)`,
   /*
@@ -54,12 +57,19 @@ const Light = styled('div', { shouldForwardProp: blockProps('color', 'index') })
 
 /** Barely perceptible, viewport-wide color drift; no input or document semantics. */
 export function AmbientGradient(): JSX.Element {
-  const [paused, setPaused] = useState(() => document.hidden)
+  const inactive = (): boolean => document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())
+  const [paused, setPaused] = useState(inactive)
   useEffect(() => {
-    const sync = (): void => setPaused(document.hidden)
+    const sync = (): void => setPaused(inactive())
     sync()
     document.addEventListener('visibilitychange', sync)
-    return () => document.removeEventListener('visibilitychange', sync)
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    return () => {
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+    }
   }, [])
 
   return createPortal(

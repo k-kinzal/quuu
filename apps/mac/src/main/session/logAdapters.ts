@@ -40,6 +40,19 @@ export function sharesOneStore(adapter: LogAdapter): boolean {
   return layoutFor(adapter).oneStore === true
 }
 
+/** Durable index key for a provider log. Shared so attachment can tell an indexed log from an unbound run. */
+export function sessionKeyFor(mode: LogAdapter, logPath: string, sessionId: string): string {
+  // Bump when a parser change requires rebuilding previously materialized messages.
+  const version = adapterFor(mode).parserVersion
+  const key = `${version}:${mode}:${logPath}`
+  /*
+   * Where one store holds every session (opencode) the path names no session at all, so the id
+   * has to join the key. Two conversations sharing one key would materialize into each other's
+   * pages - you would open one session and read another.
+   */
+  return sharesOneStore(mode) ? `${key}:${sessionId}` : key
+}
+
 /**
  * When that session was last written (in ms). null when it cannot be read.
  *

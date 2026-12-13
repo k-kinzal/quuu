@@ -20,6 +20,43 @@ beforeEach(() => {
 })
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
+it('materializes pull request summaries on upgrade without losing existing project or review PR lists', () => {
+  const old = openDatabase(path)
+  const agent = makeAgent(old, { name: 'PR agent' })
+  const project = makeProject(old, { name: 'PR project', targetId: agent })
+  const openTask = makeTask(old, project, 'Open PR task')
+  repo.setTaskStatus(old, openTask, 'review')
+  const mergedTask = makeTask(old, project, 'Merged PR task')
+  repo.setTaskStatus(old, mergedTask, 'review')
+  const openPr = {
+    url: 'https://github.com/example/repo/pull/1',
+    number: 1, title: 'Open PR', state: 'open', check: 'success', mergeState: 'clean',
+    headSha: 'a'.repeat(40), updatedAt: '2026-10-08T00:00:00.000Z'
+  }
+  const mergedPr = {
+    url: 'https://github.com/example/repo/pull/2',
+    number: 2, title: 'Merged PR', state: 'merged', check: 'success', mergeState: 'clean',
+    headSha: 'b'.repeat(40), updatedAt: '2026-10-08T00:00:00.000Z'
+  }
+  repo.saveReviewSnapshot(old, openTask, { cwd: dir, pullRequests: [openPr], commits: [], localChanges: [], stagedChanges: [] } as unknown as ReviewSnapshot)
+  repo.saveReviewSnapshot(old, mergedTask, { cwd: dir, pullRequests: [mergedPr], commits: [], localChanges: [], stagedChanges: [] } as unknown as ReviewSnapshot)
+  old.exec("DROP TABLE task_review_pull_requests; DROP TABLE task_review_pr_synced; UPDATE meta SET value = '43' WHERE key = 'schema_version'")
+  old.close()
+
+  const upgraded = openDatabase(path)
+  expect(repo.listReviewPullRequestTasks(upgraded)).toEqual([openTask])
+  const listed = repo.listProjectPullRequests(upgraded, project)
+  expect(listed.map(row => row.taskId)).toEqual([openTask, mergedTask])
+  expect(JSON.parse(listed[0].pullRequest)).toMatchObject({ url: openPr.url, state: 'open' })
+
+  // Updating a snapshot updates the materialized PR rows immediately.
+  repo.saveReviewSnapshot(upgraded, openTask, {
+    cwd: dir, pullRequests: [{ ...openPr, state: 'merged' }], commits: [], localChanges: [], stagedChanges: []
+  } as unknown as ReviewSnapshot)
+  expect(repo.listReviewPullRequestTasks(upgraded)).toEqual([])
+  upgraded.close()
+})
+
 it('adds project report retry state without losing existing pages, history or an active generation', () => {
   const old = openDatabase(path)
   const agent = makeAgent(old, { name: 'Writer' })
@@ -281,8 +318,8 @@ describe('schema migration', () => {
     const version = db.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('43')
-    for (const table of ['session_indexes', 'session_messages', 'session_images', 'task_review_evidence', 'task_review_snapshots', 'task_reports', 'project_reports']) {
+    expect(version.value).toBe('44')
+    for (const table of ['session_indexes', 'session_messages', 'session_images', 'task_review_evidence', 'task_review_snapshots', 'task_review_pull_requests', 'task_review_pr_synced', 'task_reports', 'project_reports']) {
       expect(db.prepare(`PRAGMA table_info(${table})`).all().length).toBeGreaterThan(0)
     }
 
@@ -349,7 +386,7 @@ describe('schema migration', () => {
     const version = db.prepare("SELECT value FROM meta WHERE key='schema_version'").get() as {
       value: string
     }
-    expect(version.value).toBe('43')
+    expect(version.value).toBe('44')
     db.close()
   })
 

@@ -102,14 +102,20 @@ export class PullRequestFollowUp extends EventEmitter {
     if (this.stopped || this.polling) return
     this.polling = true
     try {
+      const settings = this.getSettings()
+      const projects = new Map(repo.listProjects(this.db).map(project => [project.id, project]))
+      const conflictEnabled = [...projects.values()].some(
+        project => project.enabled && !project.deletedAt && !project.builtIn && Boolean(resolvePullRequestPrompts(settings, project).conflict)
+      )
+      if (!conflictEnabled) return
       for (const taskId of repo.listReviewPullRequestTasks(this.db)) {
         if (this.stopped) break
         const task = repo.getTask(this.db, taskId)
         if (!task || task.status !== 'review' || task.archived) continue
         const run = task.currentRunId ? repo.getRun(this.db, task.currentRunId) : null
-        const project = repo.getProject(this.db, task.projectId)
+        const project = projects.get(task.projectId) ?? repo.getProject(this.db, task.projectId)
         if (run?.status !== 'succeeded' || !project?.enabled || project.builtIn) continue
-        if (!resolvePullRequestPrompts(this.getSettings(), project).conflict) continue
+        if (!resolvePullRequestPrompts(settings, project).conflict) continue
         try { await this.ports.refresh(taskId) }
         catch (error) { console.warn('Pull Request state could not be read while awaiting review', taskId, error) }
       }

@@ -5,7 +5,7 @@ import type { LogAdapter } from '../agents/cliAdapter.js'
 import { inTransaction, type Db } from '../db/database.js'
 import * as repo from '../db/repo.js'
 import type { Run } from '../execution/types.js'
-import { expectedLogPath, readsExternalLog, resolveLogPath } from './logAdapters.js'
+import { expectedLogPath, readsExternalLog, resolveLogPath, sessionKeyFor } from './logAdapters.js'
 import { sessionIdInStdout } from './stdoutSessionId.js'
 
 /**
@@ -71,7 +71,19 @@ export function attachSessionLog(db: Db, run: Run): Run {
    * so the minted (nonexistent) ID is replaced with it.
    */
   if (!readsExternalLog(adapter)) return adoptFromStdout(db, identified)
-  if (identified.sessionLogPath && existsSync(identified.sessionLogPath)) return identified
+  if (identified.sessionLogPath) {
+    if (existsSync(identified.sessionLogPath)) return identified
+    /*
+     * CLIs prune their own old session logs while Quuu keeps the materialized pages in SQLite.
+     * Once a finished run was already bound and indexed at that path, an absent file means the
+     * CLI deleted it — scanning every provider directory to re-discover it wastes CPU and can
+     * never bring the deleted file back.
+     */
+    const active = identified.status === 'running' || identified.status === 'starting'
+    if (!active && repo.getSessionIndex(db, sessionKeyFor(adapter, identified.sessionLogPath, identified.sessionId))) {
+      return identified
+    }
+  }
 
   const byId = resolveLogPath(adapter, identified.cwd, identified.sessionId)
   if (byId) return repo.updateRun(db, identified.id, { sessionLogPath: byId })
@@ -219,10 +231,13 @@ export function discoverSessionLog(
   // No clue to match on. Better left unbound than bound to the wrong one.
   if (head.length === 0) return null
 
+  const listCandidates = adapterFor(adapter).sessionCandidates
+  if (!listCandidates) return null
+
   const startedMs = Date.parse(run.startedAt)
   const claimed = repo.claimedSessionIds(db, run.id)
 
-  const candidates = (adapterFor(adapter).sessionCandidates?.(run.cwd) ?? []).filter((c) => {
+  const candidates = listCandidates(run.cwd).filter((c) => {
     // The log under the minted ID has already been checked by the caller
     if (c.sessionId === run.sessionId) return false
     if (claimed.has(c.sessionId)) return false

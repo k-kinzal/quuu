@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as yieldToApp } from 'node:timers/promises'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as repo from '../src/main/db/repo.js'
-import { SessionIndex } from '../src/main/session/index.js'
+import { SessionIndex, sessionKey } from '../src/main/session/index.js'
+import { attachSessionLog, sessionReadTarget } from '../src/main/session/sessionAttach.js'
 import { SessionProjections } from '../src/main/session/projections.js'
 import { isolateSessionDirs, makeAgent, makeProject, makeTask, memoryDb, occupy, releaseSessionDirs } from './helpers.js'
 
@@ -87,4 +88,40 @@ it.each([false, true])('stops discovery before the database closes, including be
   await work
   await projections.refresh()
   expect(request).toHaveBeenCalledTimes(started ? 1 : 0)
+})
+
+it('keeps finished indexed runs bound without rescanning provider trees after the CLI deletes old logs', async () => {
+  const log = join(dir, 'archived-session.jsonl')
+  writeFileSync(log, JSON.stringify({ type: 'assistant', uuid: 'm1', message: { content: [{ type: 'text', text: 'Kept' }] } }) + '\n')
+  const updated = repo.updateRun(db, runs[1], {
+    status: 'succeeded',
+    endedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+    sessionLogPath: log
+  })
+  const target = sessionReadTarget(db, updated)
+  index.request(updated, target, true)
+  await index.ready(sessionKey(target))
+
+  // Simulate the provider pruning its old log file on disk.
+  rmSync(log)
+  const reattached = attachSessionLog(db, updated)
+  expect(reattached.sessionLogPath).toBe(log)
+  expect(index.page(target).messages).toHaveLength(1)
+
+  // Periodic background probes remember settled absent runs and skip re-probing them until state changes or priority is requested.
+  const settled = repo.updateRun(db, runs[2], {
+    status: 'failed',
+    endedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+    sessionLogPath: null
+  })
+  const getRunSpy = vi.spyOn(repo, 'getSessionIndex')
+  index.request(settled)
+  const firstCalls = getRunSpy.mock.calls.length
+  expect(firstCalls).toBeGreaterThan(0)
+  getRunSpy.mockClear()
+  index.request(settled)
+  expect(getRunSpy).not.toHaveBeenCalled()
+  // Explicit priority lookup (e.g. opening the conversation view) still checks live.
+  index.request(settled, undefined, true)
+  expect(getRunSpy).toHaveBeenCalled()
 })

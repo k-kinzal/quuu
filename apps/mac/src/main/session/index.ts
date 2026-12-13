@@ -10,7 +10,7 @@ import * as repo from '../db/repo.js'
 import type { Run } from '../execution/types.js'
 import { IMPORTABLE_ADAPTERS, type LogAdapter } from '../agents/cliAdapter.js'
 import { DERIVATION_VERSION, type SessionBatch, type SessionDerivation } from './derive.js'
-import { readsWholeStore, sharesOneStore } from './logAdapters.js'
+import { readsWholeStore, sessionKeyFor } from './logAdapters.js'
 import { IndexedMessages } from './messageBuffer.js'
 import { sessionReadTarget, type SessionReadTarget } from './sessionAttach.js'
 import { isStoreParser, newParser, snapshotStamp, stdoutToMessages } from './sessionWatcher.js'
@@ -22,6 +22,8 @@ export const SESSION_PAGE = 80
 export const SESSION_WINDOW = 240
 const CHUNK_BYTES = 64 * 1024
 const PREVIEW_BYTES = 256 * 1024
+/** Keep probing a just-finished run briefly in case the CLI flushes its log slightly after exit. */
+const ABSENT_SETTLE_MS = 60_000
 
 interface Reader {
   parser: ReturnType<typeof newParser>
@@ -34,15 +36,7 @@ interface Reader {
 }
 
 export function sessionKey(target: SessionReadTarget): string {
-  // Bump when a parser change requires rebuilding previously materialized messages.
-  const version = adapterFor(target.mode).parserVersion
-  const key = `${version}:${target.mode}:${target.logPath}`
-  /*
-   * Where one store holds every session (opencode) the path names no session at all, so the id
-   * has to join the key. Two conversations sharing one key would materialize into each other's
-   * pages - you would open one session and read another.
-   */
-  return sharesOneStore(target.mode) ? `${key}:${target.sessionId}` : key
+  return sessionKeyFor(target.mode, target.logPath, target.sessionId)
 }
 
 /** When the conversation's last entry was written, as an ISO time. Empty when it does not say. */
@@ -56,6 +50,8 @@ export class SessionIndex extends EventEmitter {
   private pending = new Map<string, { run: Run | null; target: SessionReadTarget; running: boolean; recorded: boolean }>()
   private readers = new Map<string, Reader>()
   private previewStamps = new Map<string, string>()
+  /** Finished runs whose log was already confirmed missing on disk, keyed by run ID -> state signature. */
+  private absentFinished = new Map<string, string>()
   private work: Promise<void> | null = null
   private stopped = false
   private activeKey: string | null = null
@@ -102,8 +98,20 @@ export class SessionIndex extends EventEmitter {
     return inTransaction(this.db, () => repo.pruneSessionPages(this.db, before, now.toISOString()))
   }
 
-  request(run: Run, target = sessionReadTarget(this.db, run), priority = false): void {
-    this.enqueue(run, target, run.status === 'running', priority)
+  request(run: Run, target?: SessionReadTarget, priority = false): void {
+    const active = run.status === 'running' || run.status === 'starting'
+    const sig = !active ? `${run.status}:${run.sessionId}:${run.sessionLogPath ?? ''}:${run.stdoutLogPath}` : null
+    if (!priority && target === undefined && sig !== null && this.absentFinished.get(run.id) === sig) return
+    const resolved = target ?? sessionReadTarget(this.db, run)
+    const state = this.enqueue(run, resolved, run.status === 'running', priority)
+    if (state === 'absent' && sig !== null) {
+      const settledAt = Date.parse(run.endedAt ?? run.startedAt)
+      if (Number.isFinite(settledAt) && Date.now() - settledAt >= ABSENT_SETTLE_MS) {
+        this.absentFinished.set(run.id, sig)
+      }
+    } else if (state !== 'absent') {
+      this.absentFinished.delete(run.id)
+    }
   }
 
   /** Auxiliary conversations share the durable reader, without deriving task state or evidence. */
@@ -111,8 +119,8 @@ export class SessionIndex extends EventEmitter {
     this.enqueue(null, target, running, true)
   }
 
-  private enqueue(run: Run | null, target: SessionReadTarget, running: boolean, priority: boolean): void {
-    if (this.stopped) return
+  private enqueue(run: Run | null, target: SessionReadTarget, running: boolean, priority: boolean): 'absent' | 'unchanged' | 'queued' {
+    if (this.stopped) return 'unchanged'
     const key = sessionKey(target)
     const stamp = snapshotStamp(target.logPath)
     const saved = repo.getSessionIndex(this.db, key)
@@ -123,23 +131,27 @@ export class SessionIndex extends EventEmitter {
         this.previewStamps.set(key, stamp)
         this.emit('indexed', key, run?.taskId)
       }
-      if (stamp === '-|-') this.previewStamps.delete(key)
-      return
+      if (stamp === '-|-') {
+        this.previewStamps.delete(key)
+        return 'absent'
+      }
+      return 'unchanged'
     }
     // Existing chat survives retiring legacy receipts; do not replace it with a shortened copy.
     if (run && !['running', 'starting'].includes(run.status) && saved && target.mode === 'stdout' &&
-      isRuntimeOutput(target.logPath) && !isOutputSnapshot(target.logPath)) return
+      isRuntimeOutput(target.logPath) && !isOutputSnapshot(target.logPath)) return 'unchanged'
     const rederive = saved && saved.evidenceVersion !== DERIVATION_VERSION
-    if (stamp === '-|-' && !rederive) return
+    if (stamp === '-|-' && !rederive) return 'absent'
     if (saved?.stamp === stamp && !rederive) {
       if (!running) this.readers.delete(key)
-      return
+      return 'unchanged'
     }
     // Whether the run is a row now, so the read can tell a run deleted while it waited from one that never was one.
     const job = { run, target, running, recorded: run !== null && repo.getRun(this.db, run.id) !== null }
     if (priority) this.pending = new Map([[key, job], ...[...this.pending].filter(([other]) => other !== key)])
     else this.pending.set(key, job)
     this.schedule()
+    return 'queued'
   }
 
   private schedule(): void {
@@ -181,6 +193,7 @@ export class SessionIndex extends EventEmitter {
     this.pending.clear()
     this.readers.clear()
     this.previewStamps.clear()
+    this.absentFinished.clear()
   }
 
   page(target: SessionReadTarget, end?: number, count = SESSION_PAGE): SessionSnapshot {

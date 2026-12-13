@@ -26,21 +26,25 @@ export class SessionProjections {
     if (this.stopped) return
     const runs = repo.listRunsForProjection(this.db)
     const probeHistory = Date.now() >= this.historicalProbeAt
-    if (probeHistory) this.historicalProbeAt = Date.now() + 60_000
     runs.sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt.localeCompare(a.startedAt))
-    for (const saved of runs) {
-      if (this.stopped) return
-      const previousSignature = `${saved.status}:${saved.sessionId}:${saved.sessionLogPath}`
-      if (!probeHistory && saved.status !== 'running' && this.signatures.get(saved.id) === previousSignature) continue
-      // A task can be removed or its run rebound while the previous lookup yields.
-      const run = repo.getRun(this.db, saved.id)
-      if (!run) { this.signatures.delete(saved.id); continue }
-      const signature = `${run.status}:${run.sessionId}:${run.sessionLogPath}`
-      try {
-        this.sessions.request(run)
-        this.signatures.set(run.id, signature)
-      } catch (error) { console.warn('Cannot schedule session indexing', error) }
-      await yieldToApp()
+    try {
+      for (const saved of runs) {
+        if (this.stopped) return
+        const previousSignature = `${saved.status}:${saved.sessionId}:${saved.sessionLogPath}`
+        if (!probeHistory && saved.status !== 'running' && this.signatures.get(saved.id) === previousSignature) continue
+        // A task can be removed or its run rebound while the previous lookup yields.
+        const run = repo.getRun(this.db, saved.id)
+        if (!run) { this.signatures.delete(saved.id); continue }
+        const signature = `${run.status}:${run.sessionId}:${run.sessionLogPath}`
+        try {
+          this.sessions.request(run)
+          this.signatures.set(run.id, signature)
+        } catch (error) { console.warn('Cannot schedule session indexing', error) }
+        await yieldToApp()
+      }
+    } finally {
+      // Schedule the next historical sweep after this one finishes so a slow scan never loops back-to-back.
+      if (probeHistory) this.historicalProbeAt = Date.now() + 60_000
     }
   }
 }
